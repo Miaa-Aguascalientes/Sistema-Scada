@@ -530,7 +530,7 @@ def calcular_color_colonia(props, pozos_con_incidencia):
     suma_afectacion = 0.0
     tiene_incidencia_activa = False
     
-    for i in range(1, 11):
+    for i in range(1, 13):
         pozo_col = props.get(f'Pozo_{i}')
         afectacion_col = props.get(f'Afectacion_{i}')
         
@@ -576,7 +576,7 @@ def calcular_color_sector(props, pozos_con_incidencia):
     suma_afectacion = 0.0
     tiene_incidencia_activa = False
     
-    for i in range(1, 11):
+    for i in range(1, 13):
         pozo_col = props.get(f'Pozo_{i}')
         afectacion_col = props.get(f'Afectacion_{i}')
         
@@ -3991,7 +3991,7 @@ if tab_activa == "mapa":
                         colonias_html = "<br>".join([f"• {c}" for c in lista_c])
                     lista_colonias_sec_tooltip.append(colonias_html)
                     
-                    for i in range(1, 11):
+                    for i in range(1, 13):
                         pozo_sec = row.get(f'Pozo_{i}')
                         afectacion_sec = row.get(f'Afectacion_{i}')
                         if pd.notna(pozo_sec):
@@ -4759,7 +4759,7 @@ elif tab_activa == "incidencias":
                                 pozos_activos_dict[p_num] = str(r_inc_act.get('ESTATUS', '')).upper()
 
                     pozos_afectaciones_html = ""
-                    for i in range(1, 11):
+                    for i in range(1, 13):
                         p_field = f'Pozo_{i}'
                         a_field = f'Afectacion_{i}'
                         if p_field in r_sec and pd.notnull(r_sec[p_field]) and str(r_sec[p_field]).strip():
@@ -5556,7 +5556,7 @@ elif tab_activa == "tanques":
             overflow: hidden;
             text-overflow: ellipsis;
         }
-        .tm-card-title { color: #edf3fb; font-size: 1.08rem; font-weight: 700; overflow-wrap: anywhere; line-height: 1.2; }
+        .tm-card-title { color: #ffffff; font-size: 1.08rem; font-weight: 700; overflow-wrap: anywhere; line-height: 1.2; }
         .tm-card-title b { margin-right: 6px; color: #00d4ff; font-weight: 800; }
         .tm-card-sub { color: #8fa9c2; font-size: 0.78rem; margin: 2px 0 10px; font-variant-numeric: tabular-nums; }
         .tm-hero-row { display: flex; align-items: stretch; gap: 10px; margin: 4px 0 10px; flex-wrap: nowrap; }
@@ -5706,8 +5706,8 @@ elif tab_activa == "tanques":
         last = available_end if available_end is not None else data["timestamp"].max()
 
         if pd.isna(first) or pd.isna(last):
-            first = pd.Timestamp.now() - pd.Timedelta(days=7)
-            last = pd.Timestamp.now()
+            first = pd.Timestamp.now(tz=TIMEZONE).tz_localize(None) - pd.Timedelta(days=7)
+            last = pd.Timestamp.now(tz=TIMEZONE).tz_localize(None)
 
         quick_key = f"{key}_quick"
         dates_key = f"{key}_dates"
@@ -5770,10 +5770,9 @@ elif tab_activa == "tanques":
             return None
 
         start = pd.Timestamp(dates[0])
-        end = min(
-            pd.Timestamp(dates[1]) + pd.Timedelta(days=1) - pd.Timedelta(nanoseconds=1),
-            last,
-        )
+        end = pd.Timestamp(dates[1]) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
+        if pd.notna(last) and dates[1] == last.date():
+            end = max(end, last)
         return start, end, state[category_key]
 
     def _summarize(data, catalog, start, end, max_age_minutes, expected_interval_minutes=5, min_communication_pct=80):
@@ -5794,10 +5793,6 @@ elif tab_activa == "tanques":
         area_m2 = capacity / max_level
 
         summary["volume_m3"] = area_m2 * summary["level_m"]
-        age = end - summary["timestamp"]
-        recent = age.between(pd.Timedelta(0), pd.Timedelta(minutes=max_age_minutes))
-
-        summary["volume_m3"] = summary["volume_m3"].where(recent)
         summary["storage_pct"] = 100 * summary["volume_m3"] / capacity
 
         coverage_end = start + expected_readings * interval
@@ -5866,40 +5861,50 @@ elif tab_activa == "tanques":
         st.caption(f"Corte de información: {end:%d/%m/%Y %H:%M}")
 
     def _build_level_chart(level_data, tank_info, start, end, gap_minutes=60):
-        level_data = level_data.sort_values("timestamp").copy()
+        df_plot = level_data.dropna(subset=["timestamp", "level_m"]).sort_values("timestamp").copy()
         fig = go.Figure()
 
-        breaks = (
-            level_data["timestamp"].diff().gt(pd.Timedelta(minutes=gap_minutes))
-            | level_data["level_m"].isna()
-            | level_data["level_m"].shift().isna()
-        )
-        level_data["_segment"] = breaks.cumsum()
-        valid = level_data.dropna(subset=["level_m"])
+        if not df_plot.empty:
+            breaks = (
+                df_plot["timestamp"].diff().gt(pd.Timedelta(minutes=gap_minutes))
+                | df_plot["level_m"].shift().isna()
+            )
+            filas = []
+            for idx, row in df_plot.iterrows():
+                if idx != df_plot.index[0] and bool(breaks.loc[idx]):
+                    filas.append({
+                        "timestamp": row["timestamp"] - pd.Timedelta(seconds=1),
+                        "level_m": np.nan,
+                    })
+                filas.append({
+                    "timestamp": row["timestamp"],
+                    "level_m": float(row["level_m"]),
+                })
 
-        for idx, (_, block) in enumerate(valid.groupby("_segment")):
-            multiple_points = len(block) > 1
+            df_merged = pd.DataFrame(filas)
             fig.add_trace(
                 go.Scatter(
-                    x=block["timestamp"],
-                    y=block["level_m"],
-                    mode="lines+markers" if multiple_points else "markers",
+                    x=df_merged["timestamp"],
+                    y=df_merged["level_m"],
+                    mode="lines+markers",
                     line={"color": "#00d4ff", "width": 1.6},
                     marker={"color": "#45e3ff", "size": 3.5, "symbol": "circle", "opacity": 0.85},
-                    fill="tozeroy" if multiple_points else None,
+                    fill="tozeroy",
                     fillcolor="rgba(0, 212, 255, 0.24)",
                     name="Nivel TQ",
-                    showlegend=(idx == 0),
+                    connectgaps=False,
                     hovertemplate="<b>%{y:.2f} m</b><extra></extra>",
                 )
             )
 
-        fig.add_hline(
-            y=float(tank_info["max_level_m"]),
-            line_color="#ffd18a",
-            line_dash="dash",
-            line_width=1.2,
-        )
+        max_lvl = pd.to_numeric(tank_info.get("max_level_m"), errors="coerce")
+        if pd.notna(max_lvl):
+            fig.add_hline(
+                y=float(max_lvl),
+                line_color="#ffd18a",
+                line_dash="dash",
+                line_width=1.2,
+            )
 
         fig.update_layout(
             yaxis_title="Niv/Tq",
@@ -5936,11 +5941,16 @@ elif tab_activa == "tanques":
         return fig
 
     def _render_tank(data, tank, start, end, gap_minutes, key):
-        display_name = str(tank["name"]).strip()
-        tank_id = str(tank.name)
+        nombre_tq_raw = str(tank.get("Nombre_tq") or tank.get("name") or "").strip()
+        tank_id = str(tank.name).strip()
 
-        if display_name.startswith(tank_id):
-            display_name = display_name[len(tank_id) :].lstrip(" -")
+        if nombre_tq_raw.startswith(tank_id):
+            nombre_texto = nombre_tq_raw[len(tank_id) :].lstrip(" -")
+        else:
+            nombre_texto = nombre_tq_raw
+
+        if not nombre_texto:
+            nombre_texto = nombre_tq_raw
 
         timestamp = tank["timestamp"]
         if pd.notna(timestamp):
@@ -5969,7 +5979,7 @@ elif tab_activa == "tanques":
         com_pct_txt = escape(_number(tank.get("communication_pct"), " %", 1))
 
         card_top_html = (
-            f'<div class="tm-card-title"><b>{escape(tank_id)}</b> {escape(display_name)}</div>'
+            f'<div class="tm-card-title"><b>{escape(tank_id)}</b> {escape(nombre_texto)}</div>'
             f'<div class="tm-card-sub">Lectura: {escape(lectura_txt)}</div>'
             f'<div class="tm-hero-row">'
             f'{tanquesito_html}'
@@ -5995,7 +6005,7 @@ elif tab_activa == "tanques":
             st.info("Sin niveles disponibles.")
 
     # 2. Capa de datos optimizada utilizando tus motores existentes
-    @st.cache_data(ttl=300, show_spinner=False)
+    @st.cache_data(ttl=60, show_spinner=False)
     def _cargar_datos_tanques_nativo(start_ts_ms, end_ts_ms):
         engine_telemetria = get_mysql_telemetria_engine()
         engine_scada = get_mysql_scada_engine()
@@ -6007,6 +6017,7 @@ elif tab_activa == "tanques":
             df = pd.read_sql("SELECT * FROM Diccionario_de_tanques", engine_telemetria)
             df_selected = df.copy()
             df_selected["nivel_tanque"] = df_selected["nivel_tanque"].astype("string").str.strip()
+            df_selected["Nombre_tq"] = df_selected["Nombre_tq"].astype("string").str.strip()
 
             df_full_tanks = pd.read_sql("SELECT ID_tanque, Sector, Distrito, Tipo, Vol_util FROM TANQUES", engine_telemetria)
 
@@ -6014,10 +6025,9 @@ elif tab_activa == "tanques":
                 df_full_tanks, left_on="TQ", right_on="ID_tanque", how="left"
             ).rename(columns={
                 "TQ": "tank_id",
-                "Nombre_tq": "name",
                 "Nivel_max": "max_level_m",
                 "Vol_util": "capacity_m3",
-            }).drop(columns=["ID_tanque"], errors="ignore")
+            }).assign(name=lambda d: d["Nombre_tq"]).drop(columns=["ID_tanque"], errors="ignore")
 
             tanks["max_level_m"] = pd.to_numeric(tanks["max_level_m"], errors="coerce")
             tanks["capacity_m3"] = pd.to_numeric(tanks["capacity_m3"], errors="coerce")
@@ -6045,7 +6055,8 @@ elif tab_activa == "tanques":
             if df_readings.empty:
                 return pd.DataFrame(columns=["timestamp", "tank_id", "level_m"]), tanks
 
-            df_readings["timestamp"] = pd.to_datetime(df_readings["raw_time"], unit="ms", errors="coerce")
+            ts_utc = pd.to_datetime(df_readings["raw_time"], unit="ms", utc=True, errors="coerce")
+            df_readings["timestamp"] = ts_utc.dt.tz_convert(TIMEZONE).dt.tz_localize(None)
             df_readings["tank_id"] = df_readings["tag_name"].map(tag_to_tank)
 
             return df_readings[["timestamp", "tank_id", "level_m"]].dropna(subset=["tank_id"]), tanks
@@ -6056,12 +6067,13 @@ elif tab_activa == "tanques":
     # 3. Fragmento principal aislado para renderizado fluido
     @st.fragment
     def renderizar_pestana_tanques():
-        now = pd.Timestamp.now(tz=TIMEZONE).tz_localize(None)
-        cutoff = now.floor("5min")
+        now_local = pd.Timestamp.now(tz=TIMEZONE)
+        now_naive = now_local.tz_localize(None)
+        cutoff = now_naive.floor("5min")
         window_start = cutoff - pd.Timedelta(days=DEFAULT_LOAD_DAYS)
 
-        start_ts_ms = int(window_start.timestamp() * 1000)
-        end_ts_ms = int(cutoff.timestamp() * 1000)
+        start_ts_ms = int(window_start.tz_localize(TIMEZONE).tz_convert("UTC").timestamp() * 1000)
+        end_ts_ms = int((now_local + pd.Timedelta(hours=6)).tz_convert("UTC").timestamp() * 1000)
 
         with st.spinner("Cargando módulos de tanques..."):
             readings, tanks = _cargar_datos_tanques_nativo(start_ts_ms, end_ts_ms)
@@ -6086,7 +6098,10 @@ elif tab_activa == "tanques":
         if CATEGORY_COLUMN not in catalog.columns:
             catalog[CATEGORY_COLUMN] = "GENERAL"
 
-        period_filters = _render_filters(data, "tq_internal_tab", catalog.reset_index(), window_start, cutoff)
+        max_data_ts = data["timestamp"].max() if not data.empty else now_naive
+        available_end = max(now_naive, max_data_ts) if pd.notna(max_data_ts) else now_naive
+
+        period_filters = _render_filters(data, "tq_internal_tab", catalog.reset_index(), window_start, available_end)
         if period_filters is None:
             return
 
@@ -6106,7 +6121,7 @@ elif tab_activa == "tanques":
             min_communication_pct=MIN_COMMUNICATION_PCT,
         )
 
-        _render_summary(summary, end)
+        _render_summary(summary, available_end)
 
         st.markdown("### Detalle por tanque")
 
@@ -6121,14 +6136,14 @@ elif tab_activa == "tanques":
                             data=filtered.loc[filtered["tank_id"].eq(tank_id)],
                             tank=summary.loc[tank_id],
                             start=start,
-                            end=end,
+                            end=available_end,
                             gap_minutes=90,
                             key=f"tq_chart_tab_{tank_id}",
                         )
                     except Exception:
                         st.error(f"No fue posible mostrar el tanque {tank_id}.")
 
-    renderizar_pestana_tanques()
+    renderizar_pestana_tanques()    
     
 # ==============================================================================
 # PESTAÑA 4: SECTORES HIDRÁULICOS (CÓDIGO COMPLETO CON DISEÑO DINÁMICO CRUZADO)
