@@ -3804,13 +3804,13 @@ with col_n3:
     """, unsafe_allow_html=True)
 
 with col_n4:
-    cls = "active" if tab_activa == "sectores" else ""
+    cls = "active" if tab_activa == "energetico" else ""
     st.markdown(f"""
         <div class="miaa-skew-bar" style="margin:0;">
-            <a href="{base_url}&nav=sectores" target="_self" class="skew-tab {cls}">
+            <a href="{base_url}&nav=energetico" target="_self" class="skew-tab {cls}">
                 <div class="skew-content">
-                    <img src="https://cdn-icons-png.flaticon.com/512/3105/3105785.png">
-                    <span>Sectores Hidráulicos</span>
+                    <img src="https://cdn-icons-png.flaticon.com/512/1055/1055685.png">
+                    <span>Análisis Energético</span>
                 </div>
             </a>
         </div>
@@ -6144,920 +6144,1540 @@ elif tab_activa == "tanques":
                         st.error(f"No fue posible mostrar el tanque {tank_id}.")
 
     renderizar_pestana_tanques()    
+
     
 # ==============================================================================
-# PESTAÑA 4: SECTORES HIDRÁULICOS (CÓDIGO COMPLETO CON DISEÑO DINÁMICO CRUZADO)
+# PESTAÑA 4: ANALISIS ENERGETICO (CARGA RAPIDA + INFORME EJECUTIVO + PDF)
 # ==============================================================================
 
-elif tab_activa == "sectores":
-    st.markdown("""
-        <style>
-            :root { color-scheme: dark; }
-            .stApp { background: #081421; color: #e4edf7; }
-            header[data-testid="stHeader"] { background: #081421; }
-            [data-testid="stSidebar"] { background: #0c1c2c; border-right: 1px solid #203348; }
-            .block-container { padding: 3.5rem 2rem 1.4rem; max-width: 1920px; }
-            h1 { font-size: 1.9rem !important; font-weight: 650 !important; letter-spacing: -0.045rem; padding-top: .2rem !important; }
-            h3 { font-size: 1.03rem !important; font-weight: 600 !important; padding: .1rem 0 !important; }
-            [data-testid="stVerticalBlockBorderWrapper"] > div { border-color: #22384d !important; border-radius: 10px !important; background: #0b1a29; }
-            [data-testid="stCaptionContainer"] { color: #91a8bf; font-size: .78rem; }
-            
-            @keyframes pulse-glow {
-                0% { transform: scale(1); filter: drop-shadow(0 0 2px rgba(71,175,208,0.4)); }
-                50% { transform: scale(1.12); filter: drop-shadow(0 0 8px rgba(71,175,208,0.9)); }
-                100% { transform: scale(1); filter: drop-shadow(0 0 2px rgba(71,175,208,0.4)); }
-            }
-            @keyframes radar-spin {
-                from { transform: rotate(0deg); }
-                to { transform: rotate(360deg); }
-            }
-            @keyframes water-flow {
-                0% { stroke-dashoffset: 24; }
-                100% { stroke-dashoffset: 0; }
-            }
-            @keyframes float-up {
-                0%, 100% { transform: translateY(0); }
-                50% { transform: translateY(-3px); }
-            }
-            .anim-pulse { animation: pulse-glow 2.5s infinite ease-in-out; transform-origin: center; }
-            .anim-spin { animation: radar-spin 8s infinite linear; transform-origin: center; }
-            .anim-flow { stroke-dasharray: 6; animation: water-flow 1.5s infinite linear; }
-            .anim-float { animation: float-up 3s infinite ease-in-out; }
+from datetime import datetime, timedelta
+import io
+import unicodedata
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import streamlit as st
 
-            .label-inline {
-                font-size: 0.95rem;
-                font-weight: 600;
-                color: #c1d3e5;
-                display: flex;
-                align-items: center;
-                justify-content: flex-end;
-                height: 100%;
-                padding-top: 0.5rem;
-                padding-right: 8px;
-            }
 
-            .card-indicador {
-                background: linear-gradient(135deg, #122c42 0%, #0b1c2d 100%);
-                border: 1px solid #27445e;
-                border-top: 2px solid #47afd0;
-                border-radius: 10px;
-                padding: 14px 16px;
-                min-height: 115px;
-                display: flex;
-                flex-direction: column;
-                justify-content: space-between;
-            }
-            .label-indicador { font-size: 0.82rem; color: #9ab0c7; margin: 0; font-weight: 500; }
-            .value-indicador { font-size: 1.6rem; color: #f0f7ff; font-weight: 700; margin: 4px 0 0 0; font-variant-numeric: tabular-nums; }
-            .sub-indicador { font-size: 1.12rem; color: #73b3d8; margin: 0; }
+def _desempaquetar_scada(lectura):
+    if not isinstance(lectura, (tuple, list)) or len(lectura) == 0:
+        return 0.0, "N/A", False
+    raw_val = lectura[0]
+    fecha_str = str(lectura[1]) if len(lectura) > 1 and lectura[1] is not None else "N/A"
+    if raw_val is None or (isinstance(raw_val, float) and pd.isna(raw_val)):
+        return 0.0, fecha_str, False
+    try:
+        return float(raw_val), fecha_str, True
+    except (TypeError, ValueError):
+        return 0.0, fecha_str, False
 
-            .st-key-dma_operational table { width: 100%; }
-            .st-key-dma_operational td { border-bottom: 1px solid #23374a; padding: .52rem .5rem; vertical-align: middle; font-size: .8rem; width: 33.33%; color: #c1d3e5; font-variant-numeric: tabular-nums; }
-            iframe { border-radius: 8px; }
-        </style>
-    """, unsafe_allow_html=True)
 
-    st.markdown('<div class="titulo-superior">Monitoreo de sectores</div>', unsafe_allow_html=True)
+def _indexar_scada_normalizado(mapa_scada: dict) -> dict:
+    idx = {}
+    if not isinstance(mapa_scada, dict):
+        return idx
+    for k, v in mapa_scada.items():
+        if k is None:
+            continue
+        k_str = str(k).strip()
+        if not k_str:
+            continue
+        idx[k_str] = v
+        idx.setdefault(k_str.upper(), v)
+    return idx
 
-    lista_nombres_sectores = sorted([str(s['sector']) for s in sectores]) if sectores else []
-    
-    indice_por_defecto = 0
-    for idx, nombre_sec in enumerate(lista_nombres_sectores):
-        if "DS08B" in str(nombre_sec).upper() or "S-023" in str(nombre_sec).upper() or "DN06" in str(nombre_sec).upper():
-            indice_por_defecto = idx + 1
-            break
 
-    col_bloque_sec, col_bloque_per = st.columns([1, 1], gap="large")
-    
-    with col_bloque_sec:
-        sub_c1, sub_c2 = st.columns([0.12, 0.88], gap="small")
-        with sub_c1:
-            st.markdown('<div class="label-inline">Sector</div>', unsafe_allow_html=True)
-        with sub_c2:
-            sector_elegido = st.selectbox(
-                "Sector", 
-                options=[""] + lista_nombres_sectores, 
-                index=indice_por_defecto if indice_por_defecto > 0 else (1 if lista_nombres_sectores else 0), 
-                key="select_sector_tab_principal",
-                label_visibility="collapsed"
+def _buscar_lectura_scada(mapa_scada: dict, idx_norm: dict, tag: str):
+    if not tag:
+        return None
+    t = str(tag).strip()
+    if not t:
+        return None
+    if isinstance(mapa_scada, dict) and t in mapa_scada:
+        return mapa_scada[t]
+    return idx_norm.get(t) or idx_norm.get(t.upper())
+
+
+def _calcular_desbalance_3fases(v1: float, v2: float, v3: float, decimales: int = 2):
+    prom = (v1 + v2 + v3) / 3.0
+    if prom <= 0:
+        return 0.0, 0.0, 0.0
+    max_desv_abs = max(abs(v1 - prom), abs(v2 - prom), abs(v3 - prom))
+    pct = (max_desv_abs / prom) * 100.0
+    if decimales == 0:
+        return int(round(float(prom))), int(round(float(max_desv_abs))), round(float(pct), 2)
+    return round(float(prom), decimales), round(float(max_desv_abs), decimales), round(float(pct), 2)
+
+
+def _clasificar_desbalance_corriente(di_pct: float):
+    if di_pct <= 3.0:
+        return "0–3 % (Normal)", "Normal", "#00FF00"
+    elif di_pct <= 5.0:
+        return "3–5 % (Atención)", "Atención", "#FFD700"
+    elif di_pct <= 10.0:
+        return "5–10 % (Anomalía)", "Anomalía", "#FF8C00"
+    else:
+        return "> 10 % (Crítico)", "Crítico", "#FF0000"
+
+
+def _clasificar_desbalance_voltaje(dv_pct: float):
+    if dv_pct <= 1.0:
+        return "Normal (<= 1%)", "Normal", "#00FF00"
+    elif dv_pct <= 2.0:
+        return "Atención (1–2%)", "Atención", "#FFD700"
+    elif dv_pct <= 5.0:
+        return "Anomalía (2–5%)", "Anomalía", "#FF8C00"
+    else:
+        return "Crítico (> 5%)", "Crítico", "#FF0000"
+
+
+def _diagnosticar_voltaje_vs_corriente(dv_pct: float, di_pct: float):
+    volt_desb = dv_pct > 1.0
+    corr_desb = di_pct > 3.0
+
+    if volt_desb and corr_desb:
+        return (
+            "Voltaje y corriente desbalanceados",
+            "Desbalance de voltaje (>1%) y corriente (>3%): revisar red/transformador y conexiones/equipo del pozo.",
+            "#FF4C4C",
+        )
+    if volt_desb and not corr_desb:
+        return (
+            "Solo voltaje desbalanceado",
+            "Desbalance de voltaje (>1%) con corriente balanceada (<=3%): revisar calidad de tensión en acometida o transformador.",
+            "#FFD700",
+        )
+    if not volt_desb and corr_desb:
+        return (
+            "Solo corriente desbalanceada",
+            "Voltaje balanceado (<=1%) con corriente desbalanceada (>3%): revisar motor, arrancador, cableado o carga hidráulica.",
+            "#FF8C00",
+        )
+    return (
+        "Balanceado",
+        "Voltaje (<=1%) y corriente (<=3%) dentro de rangos normales.",
+        "#00FF00",
+    )
+
+
+def _clasificar_tendencia_30d(di_actual: float, di_hace_30d):
+    if di_hace_30d is None or pd.isna(di_hace_30d):
+        return "Sin histórico 30d", "#9E9E9E"
+
+    actual_v = float(di_actual)
+    prev_v = float(di_hace_30d)
+    delta = actual_v - prev_v
+
+    if actual_v > 5.0 and prev_v > 5.0 and abs(delta) <= 2.5:
+        return "Anomalía persistente", "#FF8C00"
+    if prev_v <= 5.0 and actual_v > 5.0 and delta >= 2.5:
+        return "Deterioro reciente", "#FF4C4C"
+    if delta >= 1.5:
+        return "Empeorando", "#FF0000"
+    if abs(delta) <= 1.5:
+        return "Estable", "#00FF00"
+    return "Estable", "#00E5FF"
+
+
+def _fase_mayor_desviacion(
+    v1: float,
+    v2: float,
+    v3: float,
+    prom: float,
+    etiquetas=("L1", "L2", "L3"),
+    sin_decimales: bool = False,
+) -> str:
+    e1, e2, e3 = etiquetas
+    desv = {
+        e1: abs(v1 - prom),
+        e2: abs(v2 - prom),
+        e3: abs(v3 - prom),
+    }
+    fase_max = max(desv, key=desv.get)
+    vals = {e1: v1, e2: v2, e3: v3}
+    sentido = "arriba" if vals[fase_max] >= prom else "abajo"
+    if sin_decimales:
+        return f"{fase_max} ({int(round(vals[fase_max]))} V, {sentido})"
+    return f"{fase_max} ({vals[fase_max]:.2f} A, {sentido})"
+
+
+def _detectar_bajones_cfe(df_hist: pd.DataFrame, caida_min_pct: float = 15.0) -> dict:
+    resultado = {
+        "total_bajones": 0,
+        "min_voltaje_v": 0,
+        "max_caida_pct": 0.0,
+        "fechas_resumen": [],
+        "hay_cero_v": False,
+    }
+    if df_hist is None or df_hist.empty:
+        return resultado
+
+    cols_v = [c for c in ("V_L1 (V)", "V_L2 (V)", "V_L3 (V)") if c in df_hist.columns]
+    if not cols_v:
+        return resultado
+
+    v_mat = df_hist[cols_v].apply(pd.to_numeric, errors="coerce")
+    v_min_fase = v_mat.min(axis=1)
+    v_prom_serie = pd.to_numeric(df_hist.get("V_prom (V)"), errors="coerce")
+
+    validos = v_prom_serie[v_prom_serie > 50]
+    if validos.empty:
+        validos = v_min_fase[v_min_fase > 50]
+    if validos.empty:
+        return resultado
+
+    v_base = float(validos.median())
+    if v_base <= 0:
+        return resultado
+
+    umbral_v = v_base * (1.0 - (float(caida_min_pct) / 100.0))
+    es_bajon = (v_min_fase < umbral_v) & (v_min_fase >= 0)
+
+    eventos = []
+    en_evento = False
+    inicio_idx = None
+    min_v_evento = None
+
+    for idx_row, flag in enumerate(es_bajon.tolist()):
+        val_v = v_min_fase.iloc[idx_row]
+        if pd.isna(val_v):
+            val_v = v_base
+        if flag and not en_evento:
+            en_evento = True
+            inicio_idx = idx_row
+            min_v_evento = float(val_v)
+        elif flag and en_evento:
+            min_v_evento = min(min_v_evento, float(val_v))
+        elif not flag and en_evento:
+            en_evento = False
+            fin_idx = idx_row - 1
+            f_ini = df_hist["fecha"].iloc[inicio_idx]
+            f_fin = df_hist["fecha"].iloc[fin_idx]
+            caida_pct = max(0.0, ((v_base - min_v_evento) / v_base) * 100.0)
+            eventos.append({
+                "inicio": f_ini,
+                "fin": f_fin,
+                "min_v": int(round(min_v_evento)),
+                "caida_pct": round(caida_pct, 2),
+            })
+            inicio_idx = None
+            min_v_evento = None
+
+    if en_evento and inicio_idx is not None:
+        fin_idx = len(df_hist) - 1
+        f_ini = df_hist["fecha"].iloc[inicio_idx]
+        f_fin = df_hist["fecha"].iloc[fin_idx]
+        caida_pct = max(0.0, ((v_base - min_v_evento) / v_base) * 100.0)
+        eventos.append({
+            "inicio": f_ini,
+            "fin": f_fin,
+            "min_v": int(round(min_v_evento)),
+            "caida_pct": round(caida_pct, 2),
+        })
+
+    if not eventos:
+        return resultado
+
+    fechas_txt = []
+    for ev in eventos[-8:]:
+        fi = ev["inicio"].strftime("%d/%m/%Y %H:%M") if pd.notnull(ev["inicio"]) else "N/A"
+        ff = ev["fin"].strftime("%d/%m/%Y %H:%M") if pd.notnull(ev["fin"]) else "N/A"
+        rango_f = fi if fi == ff else f"{fi} a {ff}"
+        fechas_txt.append(f"{rango_f} (mín. {ev['min_v']} V, -{ev['caida_pct']:.1f}%)")
+
+    min_v_all = min(e["min_v"] for e in eventos)
+    resultado["total_bajones"] = len(eventos)
+    resultado["min_voltaje_v"] = min_v_all
+    resultado["max_caida_pct"] = max(e["caida_pct"] for e in eventos)
+    resultado["fechas_resumen"] = fechas_txt
+    resultado["hay_cero_v"] = min_v_all <= 0
+    return resultado
+
+
+def _construir_secciones_informe(pozo_nombre: str, info_p: dict, bajones_info: dict, umbral_bajon_pct: float) -> dict:
+    meses_es = {
+        1: "Enero", 2: "Febrero", 3: "Marzo", 4: "Abril", 5: "Mayo", 6: "Junio",
+        7: "Julio", 8: "Agosto", 9: "Septiembre", 10: "Octubre", 11: "Noviembre", 12: "Diciembre",
+    }
+    ahora = datetime.now()
+    periodo_txt = f"Evaluación de comportamiento eléctrico · Periodo de 30 días · {meses_es.get(ahora.month, '')} {ahora.year}"
+
+    di_val = float(info_p["D_I (%)"])
+    dv_val = float(info_p["D_V (%)"]) if info_p["D_V (%)"] is not None else 0.0
+    tiene_dv = info_p["D_V (%)"] is not None
+    iprom_val = float(info_p["I_prom (A)"])
+    vprom_int = int(round(float(info_p["V_prom (V)"]))) if info_p["V_prom (V)"] is not None else 0
+
+    if di_val > 10.0 or dv_val > 5.0:
+        condicion_badge = "CONDICIÓN CRÍTICA"
+        condicion_color = "#FF4C4C"
+    elif di_val > 5.0 or dv_val > 2.0:
+        condicion_badge = "CONDICIÓN DE ANOMALÍA"
+        condicion_color = "#FF8C00"
+    elif di_val > 3.0 or dv_val > 1.0:
+        condicion_badge = "CONDICIÓN DE ATENCIÓN"
+        condicion_color = "#FFD700"
+    else:
+        condicion_badge = "CONDICIÓN NORMAL"
+        condicion_color = "#00FF00"
+
+    corrientes_fases = {
+        "L1": float(info_p["I1 (A)"]),
+        "L2": float(info_p["I2 (A)"]),
+        "L3": float(info_p["I3 (A)"]),
+    }
+    fase_max_i = max(corrientes_fases, key=corrientes_fases.get)
+    val_max_i = corrientes_fases[fase_max_i]
+
+    if tiene_dv and dv_val <= 1.0:
+        txt_volt_hallazgo = "El equilibrio del voltaje no explica por sí solo esta condición."
+    elif tiene_dv and dv_val > 1.0:
+        txt_volt_hallazgo = f"Se observa además desbalance de voltaje de {dv_val:.2f} %, por lo que debe evaluarse tanto el suministro como el equipo."
+    else:
+        txt_volt_hallazgo = "No se cuenta con lectura activa de voltaje para contrastar la asimetría de corriente."
+
+    hallazgo_diag = (
+        f"La fase {fase_max_i} presenta el mayor consumo de corriente ({val_max_i:.2f} A), "
+        f"con una desviación respecto al promedio de {iprom_val:.2f} A. {txt_volt_hallazgo}"
+    )
+
+    n_baj = int(bajones_info.get("total_bajones", 0))
+    min_vb = int(bajones_info.get("min_voltaje_v", 0))
+    if n_baj > 0:
+        extra_0v = " con registros de hasta 0 V" if bajones_info.get("hay_cero_v") else f" con mínimo de {min_vb} V"
+        calidad_txt = (
+            f"Se identificaron {n_baj} evento(s) con caída de tensión (>= {float(umbral_bajon_pct):.0f} %) "
+            f"durante el periodo analizado{extra_0v}. Se requiere validar si corresponden a interrupciones reales o pérdidas de medición."
+        )
+    else:
+        calidad_txt = (
+            f"No se identificaron eventos de caída de tensión por encima del umbral configurado "
+            f"({float(umbral_bajon_pct):.0f} %) durante el periodo analizado."
+        )
+
+    acciones = [
+        "Inspeccionar conexiones, terminales y contactores.",
+        "Verificar el arrancador y las protecciones eléctricas.",
+        "Realizar pruebas de diagnóstico al motor.",
+        "Verificar la calidad del suministro eléctrico y los eventos históricos.",
+        "Dar seguimiento al desbalance de corriente.",
+    ]
+
+    dv_texto_concl = f"{dv_val:.2f} %" if tiene_dv else "N/A"
+    conclusion_txt = (
+        f"El pozo {pozo_nombre} presenta una anomalía de desbalance de corriente ({di_val:.2f} %), "
+        f"frente a un desbalance de voltaje de {dv_texto_concl} en la medición actual. "
+        f"Se recomienda realizar una inspección electromecánica prioritaria para identificar el origen de la anomalía "
+        f"y reducir el riesgo de interrupciones operativas y daños al equipo."
+    )
+
+    return {
+        "periodo_txt": periodo_txt,
+        "condicion_badge": condicion_badge,
+        "condicion_color": condicion_color,
+        "di_str": f"{di_val:.2f}%",
+        "dv_str": f"{dv_val:.2f}%" if tiene_dv else "N/A",
+        "iprom_str": f"{iprom_val:.2f} A",
+        "vprom_str": f"{vprom_int} V" if tiene_dv else "N/A",
+        "l1_val": corrientes_fases["L1"],
+        "l2_val": corrientes_fases["L2"],
+        "l3_val": corrientes_fases["L3"],
+        "fase_max_i": fase_max_i,
+        "hallazgo_diag": hallazgo_diag,
+        "n_baj": n_baj,
+        "calidad_txt": calidad_txt,
+        "acciones": acciones,
+        "conclusion_txt": conclusion_txt,
+        "fuente_txt": "Fuente: Sistema SCADA Elutions Control Maestro · Registros históricos de variables eléctricas.",
+    }
+
+
+def _limpiar_ascii_pdf(texto: str) -> str:
+    txt = unicodedata.normalize("NFKD", str(texto or ""))
+    txt = txt.encode("ascii", "ignore").decode("ascii")
+    return txt.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _exportar_grafico_png_bytes(fig_obj) -> bytes:
+    if fig_obj is None:
+        return b""
+    try:
+        img_bytes = fig_obj.to_image(format="png", width=1100, height=1050, scale=1.5)
+        return img_bytes if isinstance(img_bytes, (bytes, bytearray)) else b""
+    except Exception:
+        return b""
+
+
+def _generar_pdf_informe_ejecutivo(
+    pozo_nombre: str,
+    info_p: dict,
+    sec: dict,
+    bajones_info: dict,
+    grafico_png_bytes: bytes = b"",
+) -> bytes:
+    fecha_emision = datetime.now().strftime("%d/%m/%Y %H:%M")
+
+    try:
+        from reportlab.graphics.shapes import Drawing, Rect, String
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+        from reportlab.platypus import Image as RLImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+        buf = io.BytesIO()
+        doc = SimpleDocTemplate(
+            buf,
+            pagesize=letter,
+            topMargin=28,
+            bottomMargin=28,
+            leftMargin=36,
+            rightMargin=36,
+        )
+        styles = getSampleStyleSheet()
+
+        st_kicker = ParagraphStyle("Kicker", parent=styles["Normal"], fontSize=8, textColor=colors.HexColor("#1D4ED8"), spaceAfter=1)
+        st_badge = ParagraphStyle("Badge", parent=styles["Normal"], fontSize=9, fontName="Helvetica-Bold", textColor=colors.HexColor("#DC2626"), spaceAfter=3)
+        st_title = ParagraphStyle("TitlePozo", parent=styles["Heading1"], fontSize=18, fontName="Helvetica-Bold", textColor=colors.HexColor("#0F172A"), spaceAfter=2)
+        st_sub = ParagraphStyle("SubPozo", parent=styles["Normal"], fontSize=8.5, textColor=colors.HexColor("#475569"), spaceAfter=10)
+        st_h2 = ParagraphStyle("SecH2", parent=styles["Heading2"], fontSize=10.5, fontName="Helvetica-Bold", textColor=colors.HexColor("#0F172A"), spaceBefore=10, spaceAfter=5)
+        st_prio = ParagraphStyle("PrioTitle", parent=styles["Normal"], fontSize=8.5, fontName="Helvetica-Bold", textColor=colors.HexColor("#DC2626"), spaceAfter=4)
+        st_body = ParagraphStyle("BodyExec", parent=styles["Normal"], fontSize=9, leading=13, textColor=colors.HexColor("#1E293B"), spaceAfter=5)
+        st_foot = ParagraphStyle("FootExec", parent=styles["Normal"], fontSize=8, textColor=colors.HexColor("#64748B"), spaceBefore=10)
+
+        story = [
+            Paragraph("MONITOREO ELECTROMECÁNICO", st_kicker),
+            Paragraph(sec["condicion_badge"], st_badge),
+            Paragraph(f"POZO {pozo_nombre}", st_title),
+            Paragraph(f"{sec['periodo_txt']} · Emitido: {fecha_emision}", st_sub),
+            Paragraph("1. RESUMEN DEL ESTADO OPERATIVO", st_h2),
+        ]
+
+        t_resumen = Table(
+            [
+                [sec["di_str"], sec["dv_str"]],
+                ["Desbalance de corriente", "Desbalance de voltaje"],
+                [sec["iprom_str"], sec["vprom_str"]],
+                ["Corriente promedio", "Voltaje promedio"],
+            ],
+            colWidths=[270, 270],
+        )
+        t_resumen.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (0, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (0, 0), 16),
+                ("TEXTCOLOR", (0, 0), (0, 0), colors.HexColor("#DC2626")),
+                ("FONTNAME", (1, 0), (1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (1, 0), (1, 0), 16),
+                ("TEXTCOLOR", (1, 0), (1, 0), colors.HexColor("#16A34A")),
+                ("FONTSIZE", (0, 1), (1, 1), 8.5),
+                ("TEXTCOLOR", (0, 1), (1, 1), colors.HexColor("#475569")),
+                ("BOTTOMPADDING", (0, 1), (1, 1), 8),
+                ("FONTNAME", (0, 2), (1, 2), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 2), (1, 2), 15),
+                ("TEXTCOLOR", (0, 2), (1, 2), colors.HexColor("#0F172A")),
+                ("FONTSIZE", (0, 3), (1, 3), 8.5),
+                ("TEXTCOLOR", (0, 3), (1, 3), colors.HexColor("#475569")),
+                ("LINEBELOW", (0, 3), (1, 3), 0.75, colors.HexColor("#CBD5E1")),
+                ("BOTTOMPADDING", (0, 3), (1, 3), 8),
+                ("ALIGN", (0, 0), (1, 3), "LEFT"),
+            ])
+        )
+        story.append(t_resumen)
+
+        story.append(Paragraph("2. PRINCIPAL HALLAZGO", st_h2))
+        t_hdr_i = Table([["Distribución de corriente", "Amperes"]], colWidths=[270, 270])
+        t_hdr_i.setStyle(
+            TableStyle([
+                ("FONTNAME", (0, 0), (0, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (1, 0), 8.5),
+                ("TEXTCOLOR", (0, 0), (1, 0), colors.HexColor("#475569")),
+                ("ALIGN", (0, 0), (0, 0), "LEFT"),
+                ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                ("BOTTOMPADDING", (0, 0), (1, 0), 4),
+            ])
+        )
+        story.append(t_hdr_i)
+
+        max_bar = max(sec["l1_val"], sec["l2_val"], sec["l3_val"], 1.0)
+        for fase_lbl, val_a in (("L1", sec["l1_val"]), ("L2", sec["l2_val"]), ("L3", sec["l3_val"])):
+            es_crit = sec["fase_max_i"] == fase_lbl
+            bar_color = colors.HexColor("#DC2626") if es_crit else colors.HexColor("#16A34A")
+            pct = max(0.02, min(1.0, float(val_a) / max_bar))
+            d = Drawing(540, 22)
+            d.add(String(0, 12, fase_lbl, fontName="Helvetica-Bold", fontSize=9, fillColor=colors.HexColor("#0F172A")))
+            d.add(String(540, 12, f"{val_a:.2f} A", fontName="Helvetica-Bold", fontSize=9, fillColor=colors.HexColor("#0F172A"), textAnchor="end"))
+            d.add(Rect(0, 2, 540, 6, fillColor=colors.HexColor("#E2E8F0"), strokeColor=None, rx=3, ry=3))
+            d.add(Rect(0, 2, 540 * pct, 6, fillColor=bar_color, strokeColor=None, rx=3, ry=3))
+            story.append(d)
+
+        story.append(Spacer(1, 4))
+        story.append(Paragraph(f"<b>Diagnóstico:</b> {sec['hallazgo_diag']}", st_body))
+
+        story.append(Paragraph("3. CALIDAD DEL SUMINISTRO ELÉCTRICO", st_h2))
+        story.append(Paragraph("<b>Eventos de caída de tensión</b>", st_body))
+        story.append(
+            Paragraph(
+                f"<font size='15' color='#0F172A'><b>{sec['n_baj']}</b></font>",
+                st_body,
             )
-            
-    with col_bloque_per:
-        sub_c3, sub_c4 = st.columns([0.12, 0.88], gap="small")
-        with sub_c3:
-            st.markdown('<div class="label-inline">Periodo</div>', unsafe_allow_html=True)
-        with sub_c4:
-            opciones_periodo = [
-                "Hoy", "Ayer", "Últimas 24 horas", "Últimas 48 horas", 
-                "Esta semana", "Últimos 7 días", "Este Mes", 
-                "Último mes", "Últimos 3 meses", "Últimos 6 meses", "Personalizado"
-            ]
-            opcion_periodo_tab = st.selectbox(
-                "Periodo",
-                opciones_periodo,
-                index=2,
-                key="f_sector_periodo_tab",
-                label_visibility="collapsed"
+        )
+        story.append(Paragraph(sec["calidad_txt"], st_body))
+        for ev_txt in bajones_info.get("fechas_resumen") or []:
+            story.append(Paragraph(f"- {ev_txt}", st_body))
+
+        story.append(Paragraph("4. DICTAMEN Y ACCIONES RECOMENDADAS", st_h2))
+        story.append(Paragraph("PRIORIDAD ALTA DE INSPECCIÓN", st_prio))
+        for idx_acc, acc_txt in enumerate(sec["acciones"], start=1):
+            story.append(Paragraph(f"{idx_acc}. {acc_txt}", st_body))
+
+        story.append(Paragraph("5. CONCLUSIÓN EJECUTIVA", st_h2))
+        story.append(Paragraph(sec["conclusion_txt"], st_body))
+
+        if grafico_png_bytes:
+            try:
+                story.append(Paragraph("6. GRÁFICOS HISTÓRICOS DE 30 DÍAS", st_h2))
+                img_buf = io.BytesIO(grafico_png_bytes)
+                img_rl = RLImage(img_buf)
+                ancho_max = 540.0
+                alto_max = 500.0
+                escala = min(ancho_max / float(img_rl.imageWidth), alto_max / float(img_rl.imageHeight))
+                img_rl.drawWidth = float(img_rl.imageWidth) * escala
+                img_rl.drawHeight = float(img_rl.imageHeight) * escala
+                story.append(img_rl)
+            except Exception:
+                pass
+
+        story.append(Paragraph(sec["fuente_txt"], st_foot))
+
+        doc.build(story)
+        return buf.getvalue()
+    except Exception:
+        lineas_raw = [
+            f"MONITOREO ELECTROMECANICO - {_limpiar_ascii_pdf(sec['condicion_badge'])}",
+            f"POZO {_limpiar_ascii_pdf(pozo_nombre)}",
+            _limpiar_ascii_pdf(sec["periodo_txt"]),
+            "",
+            "1. RESUMEN DEL ESTADO OPERATIVO",
+            f"Desbalance de corriente: {_limpiar_ascii_pdf(sec['di_str'])} | Desbalance de voltaje: {_limpiar_ascii_pdf(sec['dv_str'])}",
+            f"Corriente promedio: {_limpiar_ascii_pdf(sec['iprom_str'])} | Voltaje promedio: {_limpiar_ascii_pdf(sec['vprom_str'])}",
+            "",
+            "2. PRINCIPAL HALLAZGO",
+            f"L1: {sec['l1_val']:.2f} A | L2: {sec['l2_val']:.2f} A | L3: {sec['l3_val']:.2f} A",
+            f"Diagnostico: {_limpiar_ascii_pdf(sec['hallazgo_diag'])}",
+            "",
+            "3. CALIDAD DEL SUMINISTRO ELECTRICO",
+            f"Eventos de caida de tension: {sec['n_baj']}",
+            _limpiar_ascii_pdf(sec["calidad_txt"]),
+            "",
+            "4. DICTAMEN Y ACCIONES RECOMENDADAS",
+            "PRIORIDAD ALTA DE INSPECCION",
+        ] + [f"{i}. {_limpiar_ascii_pdf(a)}" for i, a in enumerate(sec["acciones"], 1)] + [
+            "",
+            "5. CONCLUSION EJECUTIVA",
+            _limpiar_ascii_pdf(sec["conclusion_txt"]),
+            "",
+            _limpiar_ascii_pdf(sec["fuente_txt"]),
+        ]
+
+        ops = []
+        y_pos = 755
+        for ln in lineas_raw:
+            for pos in range(0, max(1, len(ln)), 82):
+                seg = ln[pos : pos + 82]
+                ops.append(f"BT /F1 9 Tf 36 {y_pos} Td ({seg}) Tj ET")
+                y_pos -= 13
+                if y_pos < 40:
+                    break
+            if y_pos < 40:
+                break
+
+        stream_content = "\n".join(ops)
+        return (
+            "%PDF-1.4\n"
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+            f"4 0 obj << /Length {len(stream_content)} >> stream\n{stream_content}\nendstream endobj\n"
+            "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+            "xref\n0 6\n0000000000 65535 f \n"
+            "trailer << /Size 6 /Root 1 0 R >>\nstartxref\n0\n%%EOF"
+        ).encode("ascii", errors="ignore")
+
+
+def _obtener_engine_scada():
+    fn_engine = globals().get("get_mysql_scada_engine")
+    if callable(fn_engine):
+        return fn_engine()
+    return globals().get("ENGINE_SCADA")
+
+
+def _sql_in_list(valores) -> str:
+    limpios = []
+    for v in valores:
+        if v is None:
+            continue
+        s = str(v).strip()
+        if not s:
+            continue
+        limpios.append("'" + s.replace("\\", "\\\\").replace("'", "''") + "'")
+    return ", ".join(limpios)
+
+
+def _limpiar_tag_val(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, (list, tuple)):
+        return str(val[0]).strip() if len(val) > 0 and val[0] is not None and not pd.isna(val[0]) else ""
+    if pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if s.lower() in ("none", "nan", "nat", "null", ""):
+        return ""
+    return s
+
+
+def _extraer_voltajes_pozo(info: dict) -> tuple[str, str, str]:
+    if not isinstance(info, dict):
+        return "", "", ""
+
+    tv1 = next(
+        (_limpiar_tag_val(info.get(k)) for k in ("voltaje_L1", "voltaje_l1", "v1", "V1") if _limpiar_tag_val(info.get(k))),
+        "",
+    )
+    tv2 = next(
+        (_limpiar_tag_val(info.get(k)) for k in ("voltaje_L2", "voltaje_l2", "v2", "V2") if _limpiar_tag_val(info.get(k))),
+        "",
+    )
+    tv3 = next(
+        (_limpiar_tag_val(info.get(k)) for k in ("voltaje_L3", "voltaje_l3", "v3", "V3") if _limpiar_tag_val(info.get(k))),
+        "",
+    )
+
+    for clave_lista in ("voltajes_l", "voltajes", "voltaje_l"):
+        arr = info.get(clave_lista)
+        if isinstance(arr, (list, tuple)):
+            if not tv1 and len(arr) > 0:
+                tv1 = _limpiar_tag_val(arr[0])
+            if not tv2 and len(arr) > 1:
+                tv2 = _limpiar_tag_val(arr[1])
+            if not tv3 and len(arr) > 2:
+                tv3 = _limpiar_tag_val(arr[2])
+
+    return tv1, tv2, tv3
+
+
+@st.cache_data(ttl=3600)
+def _cargar_referencia_hace_30d_lotes(tags_tuple: tuple) -> pd.DataFrame:
+    if not tags_tuple:
+        return pd.DataFrame()
+
+    engine = _obtener_engine_scada()
+    if not engine:
+        return pd.DataFrame()
+
+    tags_lista = [str(t).strip() for t in dict.fromkeys(tags_tuple) if t is not None and str(t).strip()]
+    if not tags_lista:
+        return pd.DataFrame()
+
+    frames = []
+    for i in range(0, len(tags_lista), 300):
+        lote = tags_lista[i : i + 300]
+        tags_sql = _sql_in_list(lote)
+        if not tags_sql:
+            continue
+        query = f"""
+            SELECT r.NAME AS tag, h.VALUE AS valor, h.FECHA AS fecha
+            FROM vfitagnumhistory h
+            JOIN VfiTagRef r ON h.GATEID = r.GATEID
+            WHERE r.NAME IN ({tags_sql})
+              AND h.FECHA >= DATE_SUB(NOW(), INTERVAL 31 DAY)
+              AND h.FECHA <= DATE_SUB(NOW(), INTERVAL 29 DAY)
+        """
+        try:
+            df_lote = pd.read_sql(query, engine)
+            if not df_lote.empty:
+                df_lote["fecha"] = pd.to_datetime(df_lote["fecha"], errors="coerce")
+                df_lote["valor"] = pd.to_numeric(df_lote["valor"], errors="coerce")
+                df_lote = df_lote.dropna(subset=["tag", "fecha", "valor"])
+                if not df_lote.empty:
+                    frames.append(df_lote)
+        except Exception:
+            continue
+
+    if not frames:
+        return pd.DataFrame()
+
+    df_all = pd.concat(frames, ignore_index=True)
+    target_30d = datetime.now() - timedelta(days=30)
+    df_all["diff_30d"] = (df_all["fecha"] - target_30d).abs()
+    return (
+        df_all.sort_values("diff_30d")
+        .groupby("tag", as_index=False)
+        .first()
+    )
+
+
+@st.cache_data(ttl=1800)
+def _cargar_serie_pozo_30d(
+    t_i1: str,
+    t_i2: str,
+    t_i3: str,
+    t_v1: str = "",
+    t_v2: str = "",
+    t_v3: str = "",
+    freq_agrupacion: str = "1h",
+) -> pd.DataFrame:
+    engine = _obtener_engine_scada()
+    if not engine:
+        return pd.DataFrame()
+
+    ti1, ti2, ti3 = _limpiar_tag_val(t_i1), _limpiar_tag_val(t_i2), _limpiar_tag_val(t_i3)
+    tv1, tv2, tv3 = _limpiar_tag_val(t_v1), _limpiar_tag_val(t_v2), _limpiar_tag_val(t_v3)
+
+    tags_unicos = list(dict.fromkeys([t for t in (ti1, ti2, ti3, tv1, tv2, tv3) if t]))
+    if not tags_unicos:
+        return pd.DataFrame()
+
+    tags_sql = _sql_in_list(tags_unicos)
+    if not tags_sql:
+        return pd.DataFrame()
+
+    query = f"""
+        SELECT r.NAME AS tag, h.VALUE AS valor, h.FECHA AS fecha
+        FROM vfitagnumhistory h
+        JOIN VfiTagRef r ON h.GATEID = r.GATEID
+        WHERE r.NAME IN ({tags_sql})
+          AND h.FECHA >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+    """
+    try:
+        df_h = pd.read_sql(query, engine)
+    except Exception:
+        return pd.DataFrame()
+
+    if df_h.empty:
+        return pd.DataFrame()
+
+    df_h["tag_norm"] = df_h["tag"].astype(str).str.strip().str.upper()
+    df_h["fecha"] = pd.to_datetime(df_h["fecha"], errors="coerce")
+    df_h["valor"] = pd.to_numeric(df_h["valor"], errors="coerce")
+    df_h = df_h.dropna(subset=["tag_norm", "fecha", "valor"])
+    if df_h.empty:
+        return pd.DataFrame()
+
+    df_h["bucket"] = df_h["fecha"].dt.floor(freq_agrupacion)
+    piv = df_h.pivot_table(index="bucket", columns="tag_norm", values="valor", aggfunc="mean").sort_index()
+    if piv.empty:
+        return pd.DataFrame()
+
+    df_serie = pd.DataFrame(index=piv.index)
+    df_serie["L1 (A)"] = piv[ti1.upper()] if ti1 and ti1.upper() in piv.columns else pd.NA
+    df_serie["L2 (A)"] = piv[ti2.upper()] if ti2 and ti2.upper() in piv.columns else pd.NA
+    df_serie["L3 (A)"] = piv[ti3.upper()] if ti3 and ti3.upper() in piv.columns else pd.NA
+    df_serie["V_L1 (V)"] = piv[tv1.upper()] if tv1 and tv1.upper() in piv.columns else pd.NA
+    df_serie["V_L2 (V)"] = piv[tv2.upper()] if tv2 and tv2.upper() in piv.columns else pd.NA
+    df_serie["V_L3 (V)"] = piv[tv3.upper()] if tv3 and tv3.upper() in piv.columns else pd.NA
+    df_serie = df_serie.dropna(how="all")
+    if df_serie.empty:
+        return pd.DataFrame()
+
+    l1_s = pd.to_numeric(df_serie["L1 (A)"], errors="coerce").ffill().fillna(0.0)
+    l2_s = pd.to_numeric(df_serie["L2 (A)"], errors="coerce").ffill().fillna(0.0)
+    l3_s = pd.to_numeric(df_serie["L3 (A)"], errors="coerce").ffill().fillna(0.0)
+
+    prom_i = (l1_s + l2_s + l3_s) / 3.0
+    desv_i = pd.concat(
+        [(l1_s - prom_i).abs(), (l2_s - prom_i).abs(), (l3_s - prom_i).abs()],
+        axis=1,
+    ).max(axis=1)
+    di_s = ((desv_i / prom_i.replace(0, pd.NA)) * 100.0).fillna(0.0)
+
+    v1_s = pd.to_numeric(df_serie["V_L1 (V)"], errors="coerce").ffill().fillna(0.0)
+    v2_s = pd.to_numeric(df_serie["V_L2 (V)"], errors="coerce").ffill().fillna(0.0)
+    v3_s = pd.to_numeric(df_serie["V_L3 (V)"], errors="coerce").ffill().fillna(0.0)
+
+    prom_v = (v1_s + v2_s + v3_s) / 3.0
+    desv_v = pd.concat(
+        [(v1_s - prom_v).abs(), (v2_s - prom_v).abs(), (v3_s - prom_v).abs()],
+        axis=1,
+    ).max(axis=1)
+    dv_s = ((desv_v / prom_v.replace(0, pd.NA)) * 100.0).fillna(0.0)
+
+    out = pd.DataFrame({
+        "fecha": df_serie.index,
+        "L1 (A)": l1_s.round(2),
+        "L2 (A)": l2_s.round(2),
+        "L3 (A)": l3_s.round(2),
+        "I_prom (A)": prom_i.round(2),
+        "D_I (%)": di_s.round(2),
+        "V_L1 (V)": v1_s.round(0).astype(int),
+        "V_L2 (V)": v2_s.round(0).astype(int),
+        "V_L3 (V)": v3_s.round(0).astype(int),
+        "V_prom (V)": prom_v.round(0).astype(int),
+        "D_V (%)": dv_s.round(2),
+    })
+    return out.reset_index(drop=True)
+
+
+def construir_analisis_corrientes_pozos(incluir_ref_30d: bool = True):
+    fn_mapa = globals().get("cargar_mapa_pozos_desde_db")
+    if not callable(fn_mapa):
+        return pd.DataFrame(), {}, {}, "No se encontró `cargar_mapa_pozos_desde_db` en este punto del script."
+
+    mapa_pozos = fn_mapa()
+    if not isinstance(mapa_pozos, dict) or not mapa_pozos:
+        return pd.DataFrame(), {}, {}, "`cargar_mapa_pozos_desde_db()` no devolvió pozos."
+
+    fn_scada = globals().get("cargar_datos_scada")
+    if not callable(fn_scada):
+        return pd.DataFrame(), {}, {}, "No se encontró `cargar_datos_scada` en este punto del script."
+
+    tags_pozo = {}
+    tags_todos = []
+    pozos_con_tag_volt = 0
+
+    for nombre_pozo, info in mapa_pozos.items():
+        if not isinstance(info, dict):
+            continue
+        if str(info.get("bomba") or "").strip() == "Sin telemetria":
+            continue
+        amps = info.get("amperajes_l") or []
+        t1 = _limpiar_tag_val(amps[0]) if len(amps) > 0 else ""
+        t2 = _limpiar_tag_val(amps[1]) if len(amps) > 1 else ""
+        t3 = _limpiar_tag_val(amps[2]) if len(amps) > 2 else ""
+
+        tv1, tv2, tv3 = _extraer_voltajes_pozo(info)
+        if any((tv1, tv2, tv3)):
+            pozos_con_tag_volt += 1
+
+        if any((t1, t2, t3, tv1, tv2, tv3)):
+            tags_pozo[str(nombre_pozo)] = (t1, t2, t3, tv1, tv2, tv3)
+            for t in (t1, t2, t3, tv1, tv2, tv3):
+                if t:
+                    tags_todos.append(t)
+
+    tags_unicos = list(dict.fromkeys(tags_todos))
+    if not tags_unicos:
+        return pd.DataFrame(), {}, {}, "No hay tags de corriente ni voltaje (`voltaje_L1`, `voltaje_L2`, `voltaje_L3`) configurados."
+
+    mapa_scada = {}
+    for i in range(0, len(tags_unicos), 300):
+        lote = tags_unicos[i : i + 300]
+        res_lote = fn_scada(lote)
+        if isinstance(res_lote, dict):
+            mapa_scada.update(res_lote)
+
+    if not mapa_scada:
+        return pd.DataFrame(), {}, {}, "`cargar_datos_scada` no devolvió lecturas."
+
+    idx_scada = _indexar_scada_normalizado(mapa_scada)
+
+    mapa_30d = {}
+    if incluir_ref_30d:
+        df_30d_ref = _cargar_referencia_hace_30d_lotes(tuple(tags_unicos))
+        if not df_30d_ref.empty:
+            for _, r30 in df_30d_ref.iterrows():
+                tk = str(r30["tag"]).strip()
+                mapa_30d[tk] = r30["valor"]
+                mapa_30d.setdefault(tk.upper(), r30["valor"])
+
+    registros = []
+    meta_pozos = {}
+    pozos_con_lectura_volt = 0
+
+    for nombre_pozo, (t1, t2, t3, tv1, tv2, tv3) in tags_pozo.items():
+        i1, f1, ok1 = _desempaquetar_scada(_buscar_lectura_scada(mapa_scada, idx_scada, t1))
+        i2, f2, ok2 = _desempaquetar_scada(_buscar_lectura_scada(mapa_scada, idx_scada, t2))
+        i3, f3, ok3 = _desempaquetar_scada(_buscar_lectura_scada(mapa_scada, idx_scada, t3))
+
+        v1_raw, fv1, okv1 = _desempaquetar_scada(_buscar_lectura_scada(mapa_scada, idx_scada, tv1))
+        v2_raw, fv2, okv2 = _desempaquetar_scada(_buscar_lectura_scada(mapa_scada, idx_scada, tv2))
+        v3_raw, fv3, okv3 = _desempaquetar_scada(_buscar_lectura_scada(mapa_scada, idx_scada, tv3))
+
+        if not (ok1 or ok2 or ok3):
+            continue
+        if i1 <= 0.5 and i2 <= 0.5 and i3 <= 0.5:
+            continue
+
+        i_prom, max_desv_i, di_actual = _calcular_desbalance_3fases(i1, i2, i3, decimales=2)
+        rango_txt, interpretacion, color_hex = _clasificar_desbalance_corriente(di_actual)
+
+        v1 = int(round(float(v1_raw)))
+        v2 = int(round(float(v2_raw)))
+        v3 = int(round(float(v3_raw)))
+
+        tiene_voltaje = any((okv1, okv2, okv3))
+        if tiene_voltaje:
+            pozos_con_lectura_volt += 1
+            v_prom, max_desv_v, dv_actual = _calcular_desbalance_3fases(float(v1), float(v2), float(v3), decimales=0)
+            _, estado_volt_txt, _ = _clasificar_desbalance_voltaje(dv_actual)
+            fase_critica_v = _fase_mayor_desviacion(
+                float(v1),
+                float(v2),
+                float(v3),
+                float(v_prom),
+                etiquetas=("V_L1", "V_L2", "V_L3"),
+                sin_decimales=True,
             )
-
-    st.write("")
-
-    if sector_elegido and sector_elegido != "":
-        sec_id = str(sector_elegido).split('.')[0].strip()
-        sec_id_clean = re.sub(r'^[^\d]*', '', sec_id)
-        datos_s = next((s for s in sectores if str(s['sector']).strip() == sec_id), None)
-
-        if datos_s:
-            hoy_dt = datetime.now()
-            medianoche = hoy_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-            f_fin_h = hoy_dt
-
-            if opcion_periodo_tab == "Hoy":
-                f_ini_h = medianoche
-            elif opcion_periodo_tab == "Ayer":
-                f_ini_h = medianoche - timedelta(days=1)
-                f_fin_h = medianoche - timedelta(seconds=1)
-            elif opcion_periodo_tab == "Últimas 24 horas":
-                f_ini_h = hoy_dt - timedelta(hours=24)
-            elif opcion_periodo_tab == "Últimas 48 horas":
-                f_ini_h = hoy_dt - timedelta(hours=48)
-            elif opcion_periodo_tab == "Esta semana":
-                f_ini_h = medianoche - timedelta(days=medianoche.weekday())
-            elif opcion_periodo_tab == "Últimos 7 días":
-                f_ini_h = medianoche - timedelta(days=7)
-            elif opcion_periodo_tab == "Este Mes":
-                f_ini_h = hoy_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-            elif opcion_periodo_tab == "Último mes":
-                f_ini_h = medianoche - timedelta(days=30)
-            elif opcion_periodo_tab == "Últimos 3 meses":
-                f_ini_h = medianoche - timedelta(days=90)
-            elif opcion_periodo_tab == "Últimos 6 meses":
-                f_ini_h = medianoche - timedelta(days=180)
-            else:
-                f_ini_h = medianoche - timedelta(days=7)
-
-            def coincide_sector(item_dict):
-                val_sec = str(item_dict.get('Sector') or item_dict.get('sector') or '').strip()
-                return val_sec == str(sec_id).strip() or (sec_id_clean and sec_id_clean in val_sec)
-
-            dict_reg_all = cargar_puntos_de_control_desde_db() 
-            dict_reg = {k: v for k, v in dict_reg_all.items() if coincide_sector(v)}
-            
-            dict_vrp_all = cargar_vrp_desde_db()
-            dict_vrp_sec = {k: v for k, v in dict_vrp_all.items() if coincide_sector(v)}
-
-            mapa_pc_all = cargar_puntos_criticos_desde_db()
-            dict_pc_sec = {k: v for k, v in mapa_pc_all.items() if coincide_sector(v)}
-
-            ids_p = [str(p).strip() for p in datos_s.get('Pozos_Sector', '').split(',')] if datos_s.get('Pozos_Sector') else []
-
-            mapa_series_nombres = {}
-            for k, r in dict_reg.items():
-                s_val = r.get('Serie') or r.get('dispositivo') or k
-                if s_val and str(s_val).strip().lower() not in ['none', 'n/a', 'null', '0']:
-                    mapa_series_nombres[str(s_val).strip()] = r.get('nombre', f"Punto Control ({s_val})")
-
-            for k, v in dict_vrp_sec.items():
-                s_val = v.get('Serie') or k
-                if s_val and str(s_val).strip().lower() not in ['none', 'n/a', 'null', '0']:
-                    mapa_series_nombres[str(s_val).strip()] = v.get('nombre', f"VRP ({s_val})")
-
-            for k, pc in dict_pc_sec.items():
-                s_val = pc.get('Serie') or k
-                if s_val and str(s_val).strip().lower() not in ['none', 'n/a', 'null', '0']:
-                    mapa_series_nombres[str(s_val).strip()] = pc.get('Domicilio', f"Punto Crítico ({s_val})")
-
-            tags_para_scada = []
-            tags_caudal_pozos = []
-            tags_agregados_set = set()
-            
-            for id_p in ids_p:
-                if id_p in mapa_pozos_dict:
-                    p_info = mapa_pozos_dict[id_p]
-                    t_pz_q = p_info.get('caudal')
-                    if t_pz_q and str(t_pz_q).strip().lower() not in ['0', 'none', 'n/a', 'null']:
-                        if str(t_pz_q) not in tags_agregados_set:
-                            tags_para_scada.append(str(t_pz_q))
-                            tags_agregados_set.add(str(t_pz_q))
-                        tags_caudal_pozos.append(str(t_pz_q))
-                    for kt in ['presion', 'nivel_tanque']:
-                        t_val = p_info.get(kt)
-                        if t_val and str(t_val).strip().lower() not in ['0', 'none', 'n/a', 'null']:
-                            if str(t_val) not in tags_agregados_set:
-                                tags_para_scada.append(str(t_val))
-                                tags_agregados_set.add(str(t_val))
-
-            scada_res_reg = cargar_datos_scada([str(t) for t in set(tags_para_scada) if t])
-
-            ultimos_valores_mapa = {}
-            if mapa_series_nombres:
-                try:
-                    engine_tel = get_mysql_telemetria_engine()
-                    series_in_sql = "', '".join(list(mapa_series_nombres.keys()))
-                    q_ultimos_directo = f"""
-                        SELECT DISPOSITIVO, VARIABLE, VALOR, FECHA_HORA_LOGGER 
-                        FROM BD_MADRE 
-                        WHERE (DISPOSITIVO, FECHA_HORA_LOGGER) IN (
-                            SELECT DISPOSITIVO, MAX(FECHA_HORA_LOGGER) 
-                            FROM BD_MADRE 
-                            WHERE DISPOSITIVO IN ('{series_in_sql}') 
-                            GROUP BY DISPOSITIVO, VARIABLE
-                        )
-                    """
-                    df_ultimos = pd.read_sql(q_ultimos_directo, engine_tel)
-                    if not df_ultimos.empty:
-                        for _, row in df_ultimos.iterrows():
-                            dev = str(row['DISPOSITIVO']).strip()
-                            var = str(row['VARIABLE']).strip()
-                            if dev not in ultimos_valores_mapa:
-                                ultimos_valores_mapa[dev] = {}
-                            ultimos_valores_mapa[dev][var] = {'valor': row['VALOR'], 'fecha': row['FECHA_HORA_LOGGER']}
-                except Exception:
-                    pass
-
-            caudal_promedio_pozos = 0.0
-            if tags_caudal_pozos:
-                try:
-                    engine_h = get_mysql_scada_engine()
-                    tags_q_pozos_in = "', '".join([str(t) for t in set(tags_caudal_pozos) if t])
-                    if tags_q_pozos_in:
-                        q_prom_pozos_query = f"""
-                            SELECT AVG(suma_instante) as PROMEDIO_TOTAL FROM (
-                                SELECT h.FECHA, SUM(h.VALUE) as suma_instante 
-                                FROM vfitagnumhistory h 
-                                JOIN VfiTagRef r ON h.GATEID = r.GATEID 
-                                WHERE r.NAME IN ('{tags_q_pozos_in}') AND h.FECHA BETWEEN '{f_ini_h}' AND '{f_fin_h}'
-                                GROUP BY h.FECHA
-                            ) t
-                        """
-                        df_prom_p = pd.read_sql(q_prom_pozos_query, engine_h)
-                        if not df_prom_p.empty and df_prom_p['PROMEDIO_TOTAL'].iloc[0] is not None:
-                            caudal_promedio_pozos = float(df_prom_p['PROMEDIO_TOTAL'].iloc[0])
-                except Exception:
-                    caudal_promedio_pozos = 0.0
-
-            volumen_medido_val = datos_s.get('Vol_Medid', 0.0)
-            demanda_estimada_val = datos_s.get('Cons_m3', 0.0)
-
-            def fmt_miles(val):
-                try:
-                    return f"{float(val):,.0f}".replace(",", ", ")
-                except:
-                    return "0"
-
-            demanda_fmt = fmt_miles(demanda_estimada_val)
-
-            texto_nivel_tq = "Sin registro de nivel TQ"
-            for id_p in ids_p:
-                if id_p in mapa_pozos_dict:
-                    p_info = mapa_pozos_dict[id_p]
-                    t_niv = p_info.get('nivel_tanque')
-                    if t_niv and str(t_niv).strip().lower() not in ['0', 'none', 'n/a', 'null']:
-                        val_niv, fec_niv = scada_res_reg.get(str(t_niv), (0.0, "N/A"))
-                        fec_str = fec_niv.strftime('%d/%m %H:%M') if hasattr(fec_niv, 'strftime') else str(fec_niv)
-                        texto_nivel_tq = f"Nivel TQ • {val_niv:,.2f} m ({fec_str})"
-                        break
-
-            c1, c2, c3, c4, c5, c6 = st.columns(6)
-            with c1:
-                st.markdown(f'''<div class="card-indicador">
-                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
-                        <svg class="anim-flow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#47afd0" stroke-width="2"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"></path></svg>
-                        <p class="label-indicador" style="font-size: 13px; margin:0;">Caudal de ingreso</p>
-                    </div>
-                    <p class="value-indicador" style="font-size: 1.35rem; text-align: center;">{caudal_promedio_pozos:,.1f} <span style="font-size:0.8rem; font-weight:normal;">L/s</span></p>
-                    <p class="sub-indicador" style="font-size: 11px; text-align: center;">Promedio del periodo (Pozos)</p>
-                </div>''', unsafe_allow_html=True)
-            with c2:
-                st.markdown(f'''<div class="card-indicador">
-                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
-                        <svg class="anim-float" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#47afd0" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path></svg>
-                        <p class="label-indicador" style="font-size: 13px; margin:0;">Volumen medido</p>
-                    </div>
-                    <p class="value-indicador" style="font-size: 1.35rem; text-align: center;">{volumen_medido_val:,.0f} <span style="font-size:0.8rem; font-weight:normal;">m³</span></p>
-                    <p class="sub-indicador" style="font-size: 11px; text-align: center;">Tabla sectores_hidr (Vol_Medid)</p>
-                </div>''', unsafe_allow_html=True)
-            with c3:
-                st.markdown(f'''<div class="card-indicador">
-                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
-                        <svg class="anim-pulse" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#47afd0" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
-                        <p class="label-indicador" style="font-size: 13px; margin:0;">Demanda estimada</p>
-                    </div>
-                    <p class="value-indicador" style="font-size: 1.35rem; text-align: center;">{demanda_fmt} <span style="font-size:0.8rem; font-weight:normal;">L/s</span></p>
-                    <p class="sub-indicador" style="font-size: 11px; text-align: center;">Tabla sectores_hidr (Cons_m3)</p>
-                </div>''', unsafe_allow_html=True)
-            with c4:
-                st.markdown(f'''<div class="card-indicador">
-                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
-                        <svg class="anim-float" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#47afd0" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
-                        <p class="label-indicador" style="font-size: 13px; margin:0;">Población estimada</p>
-                    </div>
-                    <p class="value-indicador" style="font-size: 1.35rem; text-align: center;">{datos_s.get("Poblacion", 28450):,.0f}</p>
-                    <p class="sub-indicador" style="font-size: 11px; text-align: center;">Referencia del catálogo</p>
-                </div>''', unsafe_allow_html=True)
-            with c5:
-                st.markdown(f'''<div class="card-indicador">
-                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
-                        <svg class="anim-pulse" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#47afd0" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-                        <p class="label-indicador" style="font-size: 13px; margin:0;">Mínimo nocturno</p>
-                    </div>
-                    <p class="value-indicador" style="font-size: 1.35rem; text-align: center;">32,5 <span style="font-size:0.8rem; font-weight:normal;">L/s</span></p>
-                    <p class="sub-indicador" style="font-size: 11px; text-align: center;">Mín. observado • 02:00 - 04:00</p>
-                </div>''', unsafe_allow_html=True)
-            with c6:
-                st.markdown(f'''<div class="card-indicador">
-                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
-                        <svg class="anim-spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#47afd0" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
-                        <p class="label-indicador" style="font-size: 13px; margin:0;">Presión de ingreso</p>
-                    </div>
-                    <p class="value-indicador" style="font-size: 1.35rem; text-align: center;">2.35 <span style="font-size:0.8rem; font-weight:normal;">Kg/cm²</span></p>
-                    <p class="sub-indicador" style="font-size: 11px; text-align: center;">Promedio del periodo</p>
-                </div>''', unsafe_allow_html=True)
-            st.write("")
-
-            col_izq, col_der = st.columns([1.0, 1.0])
-            
-            with col_izq:
-                st.markdown(f"""
-                    <div style="background: #0b1a29; border: 1px solid #1f4068; padding: 10px 15px; border-radius: 8px 8px 0 0; margin-bottom: 0px;">
-                        <p style="color: #ffffff; font-size: 1.05rem; font-weight: bold; margin: 0;">Sector y puntos de medición</p>
-                        <p style="color: #888888; font-size: 0.78rem; margin: 2px 0 0 0;">{sector_elegido} - Distrito {datos_s.get('Distrito', 'Oriente')}</p>
-                    </div>
-                """, unsafe_allow_html=True)
-
-                m_sec = folium.Map(location=[21.8820, -102.2800], zoom_start=12, tiles=None, height=360)
-                
-                folium.TileLayer(tiles='https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', attr='Google', name='Vista Satélite', overlay=False).add_to(m_sec)
-                
-                api_key = "cb1_26ji_1_864817f3cb73c0bdbe0daccd"
-                folium.TileLayer(
-                    tiles=f"https://{{s}}.basemaps.cartocdn.com/rastertiles/dark_all/{{z}}/{{x}}/{{y}}.png?key={api_key}",
-                    name="Vista Nocturna",
-                    attr='&copy; CARTO',
-                    subdomains="abcd", max_zoom=20, overlay=False, control=True
-                ).add_to(m_sec)
-
-                capa_sector = folium.FeatureGroup(name="Límite del sector", overlay=True, control=True).add_to(m_sec)
-                capa_control = folium.FeatureGroup(name="Puntos de control", overlay=True, control=True).add_to(m_sec)
-                capa_criticos = folium.FeatureGroup(name="Puntos críticos", overlay=True, control=True).add_to(m_sec)
-                capa_vrp = folium.FeatureGroup(name="VRP", overlay=True, control=True).add_to(m_sec)
-                capa_pozos = folium.FeatureGroup(name="Pozos", overlay=True, control=True).add_to(m_sec)
-
-                if datos_s and datos_s.get('geo'):
-                    try:
-                        geo_data = json.loads(datos_s['geo'])
-                        folium_geo = folium.GeoJson(
-                            geo_data, 
-                            style_function=lambda x: {'fillColor': '#00d4ff', 'color': '#ffffff', 'weight': 2, 'fillOpacity': 0.15},
-                            name="Límite del sector"
-                        ).add_to(capa_sector)
-                        m_sec.fit_bounds(folium_geo.get_bounds(), padding=(30, 30), max_zoom=15)
-                    except: 
-                        pass
-
-                for r_k, r in dict_reg.items():
-                    serie_reg = str(r.get('Serie', r_k)).strip()
-                    vals_dev = ultimos_valores_mapa.get(serie_reg, {})
-                    
-                    html_vars_detalle = ""
-                    for var_name, info_v in vals_dev.items():
-                        val_bruto = info_v.get('valor')
-                        try:
-                            val_num = float(val_bruto) if val_bruto is not None else 0.0
-                        except (ValueError, TypeError):
-                            val_num = 0.0
-
-                        unidad_v = "L/s" if "CAUDAL" in var_name.upper() else ("Kg/cm²" if "PRESION" in var_name.upper() else ("V" if "VOLT" in var_name.upper() else ""))
-                        html_vars_detalle += f"&bull; {var_name}: <b>{val_num:.2f} {unidad_v}</b><br>"
-                    
-                    if not html_vars_detalle:
-                        html_vars_detalle = "Sin registros recientes<br>"
-
-                    html_popup_reg = f"""
-                        <div style="background:#000; color:white; padding:10px; border-radius:8px; border:1px solid #00FFFF; width:230px;">
-                            <b style="color:#00FFFF;">{r.get('nombre', 'Punto de Control')}</b><br>
-                            <small style="color:#aaa;">SN: {serie_reg}</small><hr style="border-color:#333; margin:6px 0;">
-                            {html_vars_detalle}
-                        </div>
-                    """
-                    icon_html = """<div style="position: relative; width: 26px; height: 26px;"><div style="width: 18px; height: 18px; background: radial-gradient(circle at 30% 30%, #66ccff, #007bff, #003366); border-radius: 50%; box-shadow: 2px 3px 5px rgba(0,0,0,0.6); position: absolute; top: 0; left: 4px; z-index: 2;"></div></div>"""
-                    folium.Marker(location=r['coord'], icon=folium.DivIcon(icon_size=(26, 30), icon_anchor=(13, 25), html=icon_html), popup=folium.Popup(html_popup_reg, max_width=250)).add_to(capa_control)
-                    folium.Marker(location=r['coord'], icon=folium.features.DivIcon(icon_size=(250,30), icon_anchor=(-12, 30), html=f'<div style="font-size: 8.5pt; color: #00FFFF; font-weight: bold; text-shadow: 1px 1px 3px #000; background: rgba(0,0,0,0.65); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(0,255,255,0.4);">SN: {serie_reg} • Registrador</div>')).add_to(capa_control)
-
-                for id_pc, pc in dict_pc_sec.items():
-                    domicilio_texto = pc.get('Domicilio', 'S/D')
-                    serie_pc = str(pc.get('Serie', id_pc)).strip()
-                    vals_pc = ultimos_valores_mapa.get(serie_pc, {})
-                    
-                    html_vars_pc = ""
-                    for var_name, info_v in vals_pc.items():
-                        val_bruto = info_v.get('valor')
-                        try:
-                            val_num = float(val_bruto) if val_bruto is not None else 0.0
-                        except (ValueError, TypeError):
-                            val_num = 0.0
-                        unidad_v = "Kg/cm²" if "PRESION" in var_name.upper() else ("V" if "VOLT" in var_name.upper() else "")
-                        html_vars_pc += f"&bull; {var_name}: <b>{val_num:.2f} {unidad_v}</b><br>"
-                    
-                    if not html_vars_pc:
-                        html_vars_pc = "Sin registros recientes<br>"
-
-                    html_pc = f"""
-                        <div style="background:#000; color:white; padding:10px; border-radius:8px; border:1px solid #FF00FF; width:200px;">
-                            <b style="color:#FF00FF;">PUNTO CRÍTICO</b><br><small>{domicilio_texto}</small><hr style="border-color:#333; margin:6px 0;">
-                            {html_vars_pc}
-                        </div>
-                    """
-                    icon_html_pc = """<div style="position: relative; width: 26px; height: 26px;"><div style="width: 18px; height: 18px; background: radial-gradient(circle at 30% 30%, #ff4d4d, #ff0000, #800000); border-radius: 50%; box-shadow: 2px 3px 5px rgba(0,0,0,0.6); position: absolute; top: 0; left: 4px; z-index: 2;"></div></div>"""
-                    folium.Marker(location=pc['coord'], icon=folium.DivIcon(icon_size=(26, 30), icon_anchor=(13, 25), html=icon_html_pc), popup=folium.Popup(html_pc, max_width=250)).add_to(capa_criticos)
-                    folium.Marker(location=pc['coord'], icon=folium.features.DivIcon(icon_size=(250,30), icon_anchor=(-12, 30), html=f'<div style="font-size: 8.5pt; color: #FF00FF; font-weight: bold; text-shadow: 1px 1px 3px #000; background: rgba(0,0,0,0.65); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255,0,255,0.4);">NS: {serie_pc} • Punto critico</div>')).add_to(capa_criticos)
-
-                for id_vrp, vrp in dict_vrp_sec.items():
-                    serie_vrp = str(vrp.get('Serie', id_vrp)).strip()
-                    vals_vrp = ultimos_valores_mapa.get(serie_vrp, {})
-                    
-                    html_vars_vrp = ""
-                    for var_name, info_v in vals_vrp.items():
-                        val_bruto = info_v.get('valor')
-                        try:
-                            val_num = float(val_bruto) if val_bruto is not None else 0.0
-                        except (ValueError, TypeError):
-                            val_num = 0.0
-                        unidad_v = "L/s" if "CAUDAL" in var_name.upper() else ("Kg/cm²" if "PRESION" in var_name.upper() else ("V" if "VOLT" in var_name.upper() else ""))
-                        html_vars_vrp += f"&bull; {var_name}: <b>{val_num:.2f} {unidad_v}</b><br>"
-                    
-                    if not html_vars_vrp:
-                        html_vars_vrp = "Sin registros recientes<br>"
-
-                    html_vrp = f"""
-                        <div style="background:#000; color:white; padding:10px; border-radius:8px; border:1px solid #00FFCC; width:220px;">
-                            <b style="color:#00FFCC;">VALVULA VRP</b><br><small>{vrp.get('nombre', 'VRP')}</small><br><small style="color:#aaa;">SN: {serie_vrp}</small><hr style="border-color:#333; margin:6px 0;">
-                            {html_vars_vrp}
-                        </div>
-                    """
-                    icon_html_vrp = """<div style="position: relative; width: 26px; height: 26px;"><div style="width: 18px; height: 18px; background: radial-gradient(circle at 30% 30%, #a1ffce, #28a745, #004d1a); border-radius: 50%; box-shadow: 2px 3px 5px rgba(0,0,0,0.6); position: absolute; top: 0; left: 4px; z-index: 2;"></div></div>"""
-                    folium.Marker(location=vrp['coord'], icon=folium.DivIcon(icon_size=(26, 30), icon_anchor=(13, 25), html=icon_html_vrp), popup=folium.Popup(html_vrp, max_width=250)).add_to(capa_vrp)
-                    folium.Marker(location=vrp['coord'], icon=folium.features.DivIcon(icon_size=(250,30), icon_anchor=(-12, 30), html=f'<div style="font-size: 8.5pt; color: #00FFCC; font-weight: bold; text-shadow: 1px 1px 3px #000; background: rgba(0,0,0,0.65); padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(0,255,204,0.4);">SN: {serie_vrp} • Vrp</div>')).add_to(capa_vrp)
-
-                tags_bomba_mapa = []
-                for id_p in ids_p:
-                    if id_p in mapa_pozos_dict:
-                        p_info = mapa_pozos_dict[id_p]
-                        t_bomba = p_info.get('bomba')
-                        if t_bomba and str(t_bomba).strip().lower() not in ['0', 'none', 'n/a', 'null']:
-                            if str(t_bomba).strip().lower() != 'sin telemetria':
-                                if str(t_bomba) not in tags_bomba_mapa:
-                                    tags_bomba_mapa.append(str(t_bomba))
-
-                scada_res_bombas = cargar_datos_scada([str(t) for t in set(tags_bomba_mapa) if t]) if tags_bomba_mapa else {}
-
-                for id_p in ids_p:
-                    if id_p in mapa_pozos_dict:
-                        p_info = mapa_pozos_dict[id_p]
-                        coord_pz = p_info.get('coord')
-                        if coord_pz:
-                            val_bomba_str = str(p_info.get('bomba', '')).strip()
-                            t_pz_q = p_info.get('caudal')
-                            val_q_pz, _ = scada_res_reg.get(str(t_pz_q), (0.0, "N/A")) if t_pz_q else (0.0, "N/A")
-
-                            if val_bomba_str.lower() == 'sin telemetria' or not val_bomba_str or val_bomba_str.lower() in ['none', 'n/a', 'null', '0']:
-                                color_pz = "#808080"
-                                estado_txt = "Sin Telemetría"
-                            else:
-                                val_bomba_scada, _ = scada_res_bombas.get(val_bomba_str, (0.0, "N/A"))
-                                es_encendido = val_bomba_scada > 0.5
-                                color_pz = "#00ff00" if es_encendido else "#ff4d4d"
-                                estado_txt = 'Encendido' if es_encendido else 'Apagado'
-                            
-                            # Normalización correcta:
-                            id_p_limpio = str(id_p).strip()
-                            if id_p_limpio.upper().startswith('PR'):
-                                id_p_limpio = 'R' + id_p_limpio[2:]  # PR059A -> R059A
-                            elif id_p_limpio.upper().startswith('PP'):
-                                id_p_limpio = id_p_limpio[1:]       # PP097A -> P097A
-                            elif not id_p_limpio.upper().startswith('P') and not id_p_limpio.upper().startswith('R'):
-                                id_p_limpio = 'P' + id_p_limpio      # Si no tiene letra, se la agregamos
-
-                            html_popup_pz = f"""<div style="background:#000; color:white; padding:10px; border-radius:8px; border:1px solid {color_pz}; width:200px;"><b style="color:{color_pz};">POZO {id_p_limpio}</b><br>Estado Bomba: {estado_txt}<br>Caudal: {val_q_pz:.2f} L/s</div>"""
-                            icon_html_pz = f"""<div style="position: relative; width: 26px; height: 26px;"><div style="width: 16px; height: 16px; background: {color_pz}; border-radius: 50%; box-shadow: 0 0 8px {color_pz}; position: absolute; top: 5px; left: 5px; z-index: 2;"></div></div>"""
-                            folium.Marker(location=coord_pz, icon=folium.DivIcon(icon_size=(26, 26), icon_anchor=(13, 13), html=icon_html_pz), popup=folium.Popup(html_popup_pz, max_width=250)).add_to(capa_pozos)
-                            folium.Marker(location=coord_pz, icon=folium.features.DivIcon(icon_size=(200,30), icon_anchor=(-12, 15), html=f'<div style="font-size: 8.5pt; color: {color_pz}; font-weight: bold; text-shadow: 1px 1px 3px #000; background: rgba(0,0,0,0.65); padding: 1px 6px; border-radius: 4px; border: {color_pz};">{id_p_limpio}</div>')).add_to(capa_pozos)
-
-                folium.LayerControl(collapsed=True).add_to(m_sec)
-                Fullscreen(position='topleft').add_to(m_sec)
-                folium_static(m_sec, width=None, height=360)
-                
-            with col_der:
-                st.markdown(f"""
-                    <div style="background: #0b1a29; border: 1px solid #1f4068; padding: 10px 15px; border-radius: 8px 8px 0 0; margin-bottom: 0px;">
-                        <p style="color: #ffffff; font-size: 1.05rem; font-weight: bold; margin: 0;">Comportamiento hidráulico</p>
-                        <p style="color: #888888; font-size: 0.78rem; margin: 2px 0 0 0;">Caudal a la izquierda • Presión a la derecha • Franja nocturna 02:00 - 04:00</p>
-                    </div>
-                """, unsafe_allow_html=True)
-
-                fig = go.Figure()
-
-                dias_es = {0: 'Lun', 1: 'Mar', 2: 'Mié', 3: 'Jue', 4: 'Vie', 5: 'Sáb', 6: 'Dom'}
-                meses_es = {1: 'Ene', 2: 'Feb', 3: 'Mar', 4: 'Abr', 5: 'May', 6: 'Jun', 7: 'Jul', 8: 'Ago', 9: 'Sep', 10: 'Oct', 11: 'Nov', 12: 'Dic'}
-
-                f_ini_dia = f_ini_h.replace(hour=0, minute=0, second=0, microsecond=0)
-                f_fin_dia = f_fin_h.replace(hour=23, minute=59, second=59, microsecond=0)
-                fechas_lineas = pd.date_range(start=f_ini_dia, end=f_fin_dia, freq='D')
-                num_dias = len(fechas_lineas)
-                paso = 1 if num_dias <= 15 else (2 if num_dias <= 30 else 5)
-                ticks_filtrados = fechas_lineas[::paso]
-
-                etiquetas_filtradas = [
-                    f"{d.strftime('%H:%M')}<br>{dias_es[d.dayofweek]} {d.day}-{meses_es[d.month]}-{d.year}"
-                    for d in ticks_filtrados
-                ]
-
-                idx_q = 0
-                idx_p = 0
-                colores_azules_pc = ["#8acbf5", "#0088ff", "#3399ff", "#1a75ff"]
-                colores_verdes_pc = ["#73e6b0", "#00ffaa", "#00cc66", "#33ff99"]
-
-                series_puntos_control = [str(r.get('Serie', k)).strip() for k, r in dict_reg.items() if r.get('Serie') or k]
-                if series_puntos_control:
-                    try:
-                        engine_tel = get_mysql_telemetria_engine()
-                        series_in_sql = "', '".join(series_puntos_control)
-                        q_madre_sector = f"""
-                            SELECT FECHA_HORA_LOGGER AS Fecha, DISPOSITIVO AS Serie, VARIABLE, VALOR 
-                            FROM BD_MADRE 
-                            WHERE DISPOSITIVO IN ('{series_in_sql}')
-                              AND VARIABLE != 'Volt_bateria'
-                              AND FECHA_HORA_LOGGER BETWEEN '{f_ini_h}' AND '{f_fin_h}'
-                            ORDER BY FECHA_HORA_LOGGER ASC
-                        """
-                        df_madre_sector = pd.read_sql(q_madre_sector, engine_tel)
-                        
-                        if not df_madre_sector.empty:
-                            df_madre_sector['FECHA'] = pd.to_datetime(df_madre_sector['Fecha'])
-                            df_madre_sector['Serie_str'] = df_madre_sector['Serie'].astype(str).str.strip()
-
-                            for r_k, r_info in dict_reg.items():
-                                serie_raw = str(r_info.get('Serie', r_k)).strip()
-                                nombre_reg = r_info.get('nombre', f"SN:{serie_raw}")
-                                df_temp_s = df_madre_sector[df_madre_sector['Serie_str'] == serie_raw]
-
-                                if not df_temp_s.empty:
-                                    for var_name, df_v_group in df_temp_s.groupby('VARIABLE'):
-                                        df_v_group = df_v_group.sort_values('FECHA')
-                                        if df_v_group['VALOR'].notna().any():
-                                            is_caudal = 'CAUDAL' in str(var_name).upper()
-                                            
-                                            if is_caudal:
-                                                color_q = colores_azules_pc[idx_q % len(colores_azules_pc)]
-                                                idx_q += 1
-                                                fig.add_trace(go.Scatter(
-                                                    x=df_v_group['FECHA'], y=df_v_group['VALOR'],
-                                                    name=f"{nombre_reg} - {var_name}",
-                                                    yaxis="y1", mode='lines+markers',
-                                                    line=dict(width=2, color=color_q),
-                                                    marker=dict(size=3, symbol='circle'),
-                                                    fill='tozeroy',
-                                                    fillcolor="rgba(138, 203, 245, 0.15)",
-                                                    hovertemplate='<b>%{fullData.name}</b>: %{y:.2f} L/s<extra></extra>'
-                                                ))
-                                            else:
-                                                color_p = colores_verdes_pc[idx_p % len(colores_verdes_pc)]
-                                                idx_p += 1
-                                                fig.add_trace(go.Scatter(
-                                                    x=df_v_group['FECHA'], y=df_v_group['VALOR'],
-                                                    name=f"{nombre_reg} - {var_name}",
-                                                    yaxis="y2", mode='lines+markers',
-                                                    line=dict(width=2, color=color_p),
-                                                    marker=dict(size=3, symbol='circle'),
-                                                    hovertemplate='<b>%{fullData.name}</b>: %{y:.2f} Kg/cm²<extra></extra>'
-                                                ))
-                    except Exception:
-                        pass
-
-                tags_pozos_visualizar = []
-                mapeo_pozos_config = {}
-                for id_p in ids_p:
-                    if id_p in mapa_pozos_dict:
-                        p_info = mapa_pozos_dict[id_p]
-                        conf_pz = [
-                            ('caudal', f"Pozo {id_p} - Q", False),
-                            ('presion', f"Pozo {id_p} - P", True),
-                            ('nivel_tanque', "Nivel TQ", True)
-                        ]
-                        for key_t, lb, sec in conf_pz:
-                            tag_v = p_info.get(key_t)
-                            if tag_v and str(tag_v).strip().lower() not in ['0', 'none', 'n/a', 'null']:
-                                if str(tag_v) not in tags_pozos_visualizar:
-                                    tags_pozos_visualizar.append(str(tag_v))
-                                    mapeo_pozos_config[str(tag_v)] = {'label': lb, 'sec': sec}
-
-                if tags_pozos_visualizar:
-                    try:
-                        engine_h = get_mysql_scada_engine()
-                        tags_unicos_query = "', '".join([str(t) for t in set(tags_pozos_visualizar) if t])
-                        if tags_unicos_query:
-                            q_hist = f"SELECT h.FECHA, h.VALUE, r.NAME as TAG FROM vfitagnumhistory h JOIN VfiTagRef r ON h.GATEID = r.GATEID WHERE r.NAME IN ('{tags_unicos_query}') AND h.FECHA BETWEEN '{f_ini_h}' AND '{f_fin_h}' ORDER BY h.FECHA ASC"
-                            df_h = pd.read_sql(q_hist, engine_h)
-
-                            if not df_h.empty:
-                                df_h['FECHA'] = pd.to_datetime(df_h['FECHA'])
-                                for tag_name in tags_pozos_visualizar:
-                                    df_tag = df_h[df_h['TAG'] == tag_name].sort_values('FECHA')
-                                    if not df_tag.empty:
-                                        cfg = mapeo_pozos_config[tag_name]
-                                        es_caudal = not cfg['sec']
-                                        label_u = cfg['label'].upper()
-
-                                        if es_caudal: unidad_pc = "L/s"
-                                        elif "NIVEL" in label_u or "TANQUE" in label_u or "MTS" in label_u: unidad_pc = "m"
-                                        else: unidad_pc = "Kg/cm²"
-
-                                        if "NIVEL" in label_u or "TANQUE" in label_u:
-                                            color_base = "#d400ff"
-                                        elif es_caudal:
-                                            color_base = "#00d4ff"
-                                        else:
-                                            color_base = "#00ff00"
-
-                                        fig.add_trace(go.Scatter(
-                                            x=df_tag['FECHA'], y=df_tag['VALUE'], name=cfg['label'], 
-                                            yaxis="y2" if cfg['sec'] else "y1", mode='lines+markers',
-                                            line=dict(width=2, color=color_base),
-                                            marker=dict(size=3, symbol='circle'),
-                                            fill='tozeroy' if es_caudal else None,
-                                            fillcolor="rgba(0, 212, 255, 0.15)" if es_caudal else None,
-                                            hovertemplate='<b>%{fullData.name}</b>: %{y:.2f} ' + unidad_pc + '<extra></extra>'
-                                        ))
-                    except Exception:
-                        pass
-
-                delta = pd.Timedelta(hours=1)
-                for d in fechas_lineas:
-                    es_lunes = (d.dayofweek == 0)
-                    fig.add_vrect(x0=d - delta, x1=d + delta, fillcolor="gray", opacity=0.2, layer="below", line_width=0)
-                    fig.add_vline(x=d, line_width=1.5, line_dash="dash", line_color="#fffb00" if es_lunes else "white", opacity=0.5, layer="above")
-
-                fig.update_layout(
-                    paper_bgcolor='rgba(11,26,41,1)', plot_bgcolor='rgba(11,26,41,1)', height=360, 
-                    margin=dict(l=40, r=40, t=10, b=10), hovermode="x unified", 
-                    legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0.5, xanchor="center", font=dict(color="white", size=10)),
-                    xaxis=dict(range=[f_ini_h, f_fin_h], color="#888888", showgrid=False, tickvals=ticks_filtrados, ticktext=etiquetas_filtradas, tickangle=0),
-                    yaxis=dict(title="L/s", color="#00d4ff", showgrid=True, gridcolor="#16304a"),
-                    yaxis2=dict(title="Kg/cm²", side="right", overlaying="y", color="#00ff00", showgrid=False)
-                )
-                st.plotly_chart(fig, use_container_width=True)
-
-            # ==============================================================================
-            # FILA INFERIOR: CONDICIONAL DINÁMICO CRUZADO (PUNTOS CRÍTICOS Y VRPs)
-            # ==============================================================================
-            
-            tiene_datos_pc = False
-            series_pc_list = [str(pc_info.get('Serie', pc_key)) for pc_key, pc_info in dict_pc_sec.items() if pc_info.get('Serie') or pc_key]
-            
-            if dict_pc_sec and series_pc_list:
-                try:
-                    engine_tel = get_mysql_telemetria_engine()
-                    series_pc_in = "', '".join(series_pc_list)
-                    q_check_pc = f"""
-                        SELECT 1 FROM BD_MADRE 
-                        WHERE DISPOSITIVO IN ('{series_pc_in}')
-                          AND VARIABLE != 'Volt_bateria'
-                          AND VARIABLE NOT LIKE '%CAUDAL%'
-                          AND FECHA_HORA_LOGGER BETWEEN '{f_ini_h} 00:00:00' AND '{f_fin_h} 23:59:59'
-                        LIMIT 1
-                    """
-                    df_chk_pc = pd.read_sql(q_check_pc, engine_tel)
-                    if not df_chk_pc.empty:
-                        tiene_datos_pc = True
-                except Exception:
-                    pass
-
-            tiene_vrps_disponibles = False
-            series_vrp_list = [str(v_info.get('Serie', v_key)) for v_key, v_info in dict_vrp_sec.items() if v_info.get('Serie') or v_key]
-            
-            if dict_vrp_sec and series_vrp_list:
-                try:
-                    engine_tel = get_mysql_telemetria_engine()
-                    series_vrp_in = "', '".join(series_vrp_list)
-                    q_check_vrp = f"""
-                        SELECT 1 FROM BD_MADRE 
-                        WHERE DISPOSITIVO IN ('{series_vrp_in}')
-                          AND VARIABLE != 'Volt_bateria'
-                          AND FECHA_HORA_LOGGER BETWEEN '{f_ini_h} 00:00:00' AND '{f_fin_h} 23:59:59'
-                        LIMIT 1
-                    """
-                    df_chk_vrp = pd.read_sql(q_check_vrp, engine_tel)
-                    if not df_chk_vrp.empty:
-                        tiene_vrps_disponibles = True
-                except Exception:
-                    pass
-
-            if tiene_datos_pc and tiene_vrps_disponibles:
-                col_pc, col_vrp_g = st.columns([1.0, 1.0], gap="medium")
-            elif tiene_datos_pc and not tiene_vrps_disponibles:
-                col_pc = st.container()
-                col_vrp_g = None
-            elif not tiene_datos_pc and tiene_vrps_disponibles:
-                col_pc = None
-                col_vrp_g = st.container()
-            else:
-                col_pc, col_vrp_g = None, None
-
-            if col_pc is not None:
-                with col_pc:
-                    st.markdown(f"""
-                        <div style="background: #0b1a29; border: 1px solid #1f4068; padding: 10px 15px; border-radius: 8px 8px 0 0; margin-bottom: 0px;">
-                            <p style="color: #ffffff; font-size: 1.05rem; font-weight: bold; margin: 0;">Puntos críticos</p>
-                            <p style="color: #888888; font-size: 0.78rem; margin: 2px 0 0 0;">Presión real en los puntos críticos del sector (Diccionario_puntos_criticos)</p>
-                        </div>
-                    """, unsafe_allow_html=True)
-                    
-                    fig_pc = go.Figure()
-                    if tiene_datos_pc:
-                        try:
-                            q_madre_pc = f"""
-                                SELECT FECHA_HORA_LOGGER AS Fecha, DISPOSITIVO AS Serie, VARIABLE, VALOR 
-                                FROM BD_MADRE 
-                                WHERE DISPOSITIVO IN ('{series_pc_in}')
-                                  AND VARIABLE != 'Volt_bateria'
-                                  AND VARIABLE NOT LIKE '%CAUDAL%'
-                                  AND FECHA_HORA_LOGGER BETWEEN '{f_ini_h} 00:00:00' AND '{f_fin_h} 23:59:59'
-                                ORDER BY FECHA_HORA_LOGGER ASC
-                            """
-                            df_madre_pc = pd.read_sql(q_madre_pc, engine_tel)
-                            if not df_madre_pc.empty:
-                                df_madre_pc['FECHA'] = pd.to_datetime(df_madre_pc['Fecha'])
-                                df_madre_pc['Serie_str'] = df_madre_pc['Serie'].astype(str).str.strip()
-
-                                dias_es = {0: 'Lun', 1: 'Mar', 2: 'Mié', 3: 'Jue', 4: 'Vie', 5: 'Sáb', 6: 'Dom'}
-                                meses_es = {1: 'Ene', 2: 'Feb', 3: 'Mar', 4: 'Abr', 5: 'May', 6: 'Jun', 7: 'Jul', 8: 'Ago', 9: 'Sep', 10: 'Oct', 11: 'Nov', 12: 'Dic'}
-
-                                f_ini_dia = f_ini_h.replace(hour=0, minute=0, second=0, microsecond=0)
-                                f_fin_dia = f_fin_h.replace(hour=23, minute=59, second=59, microsecond=0)
-                                fechas_lineas_pc = pd.date_range(start=f_ini_dia, end=f_fin_dia, freq='D')
-                                ticks_pc = fechas_lineas_pc[::1]
-                                etiquetas_pc = [
-                                    f"00:00<br>{dias_es[d.dayofweek]} {d.day}-{meses_es[d.month]}-{d.year}"
-                                    for d in ticks_pc
-                                ]
-
-                                colores_azules = ["#00d4ff", "#8acbf5", "#3399ff", "#1a75ff"]
-                                idx_pc_c = 0
-
-                                for pc_key, pc_info in dict_pc_sec.items():
-                                    serie_raw = str(pc_info.get('Serie', pc_key)).strip()
-                                    domicilio_nombre = pc_info.get('Domicilio', pc_info.get('nombre', f'Serie {serie_raw}'))
-
-                                    df_temp = df_madre_pc[df_madre_pc['Serie_str'] == serie_raw]
-                                    if not df_temp.empty:
-                                        for var_name, df_v_group in df_temp.groupby('VARIABLE'):
-                                            df_v_group = df_v_group.sort_values('FECHA').dropna(subset=['VALOR'])
-                                            
-                                            if not df_v_group.empty:
-                                                color_trace_pc = colores_azules[idx_pc_c % len(colores_azules)]
-                                                idx_pc_c += 1
-
-                                                fig_pc.add_trace(go.Scatter(
-                                                    x=df_v_group['FECHA'], 
-                                                    y=df_v_group['VALOR'], 
-                                                    name=f"{domicilio_nombre} - {var_name}", 
-                                                    mode='lines+markers',
-                                                    connectgaps=False,
-                                                    showlegend=True,
-                                                    marker=dict(size=3.5, symbol='circle'), 
-                                                    line=dict(width=2, color=color_trace_pc),
-                                                    hovertemplate='<b>%{fullData.name}</b><br>Valor: %{y:.2f}<extra></extra>'
-                                                ))
-
-                                delta_h = pd.Timedelta(hours=1)
-                                for d in fechas_lineas_pc:
-                                    es_lunes = (d.dayofweek == 0)
-                                    fig_pc.add_vrect(x0=d - delta_h, x1=d + delta_h, fillcolor="gray", opacity=0.18, layer="below", line_width=0)
-                                    fig_pc.add_vline(x=d, line_width=1.5, line_dash="dash", line_color="#fffb00" if es_lunes else "white", opacity=0.4, layer="above")
-                        except Exception:
-                            pass
-
-                    fig_pc.update_layout(
-                        paper_bgcolor='rgba(11,26,41,1)', plot_bgcolor='rgba(11,26,41,1)', height=290, 
-                        margin=dict(l=40, r=40, t=35, b=10), hovermode="x unified",
-                        legend=dict(orientation="h", yanchor="bottom", y=1.12, x=0.5, xanchor="center", font=dict(color="white", size=9)),
-                        xaxis=dict(range=[f_ini_h, f_fin_h], color="#888888", showgrid=False, tickvals=ticks_pc if 'ticks_pc' in locals() else None, ticktext=etiquetas_pc if 'etiquetas_pc' in locals() else None, tickangle=0),
-                        yaxis=dict(tickformat=".2f", color="#8acbf5", showgrid=True, gridcolor="#16304a", title="Valor")
-                    )
-                    st.plotly_chart(fig_pc, use_container_width=True)
-
-            if col_vrp_g is not None:
-                with col_vrp_g:
-                    st.markdown(f"""
-                        <div style="background: #0b1a29; border: 1px solid #1f4068; padding: 10px 15px; border-radius: 8px 8px 0 0; margin-bottom: 0px;">
-                            <p style="color: #ffffff; font-size: 1.05rem; font-weight: bold; margin: 0;">Válvulas reductoras de presión (VRP)</p>
-                            <p style="color: #888888; font-size: 0.78rem; margin: 2px 0 0 0;">Variables registradas en BD_MADRE (Diccionario_vrp del sector)</p>
-                        </div>
-                    """, unsafe_allow_html=True)
-
-                    fig_vrp = go.Figure()
-                    if tiene_vrps_disponibles:
-                        try:
-                            series_vrp_in = "', '".join(series_vrp_list)
-                            q_madre_vrp = f"""
-                                SELECT FECHA_HORA_LOGGER AS Fecha, DISPOSITIVO AS Serie, VARIABLE, VALOR 
-                                FROM BD_MADRE 
-                                WHERE DISPOSITIVO IN ('{series_vrp_in}')
-                                  AND VARIABLE != 'Volt_bateria'
-                                  AND FECHA_HORA_LOGGER BETWEEN '{f_ini_h} 00:00:00' AND '{f_fin_h} 23:59:59'
-                                ORDER BY FECHA_HORA_LOGGER ASC
-                            """
-                            df_madre_vrp = pd.read_sql(q_madre_vrp, engine_tel)
-                            
-                            if not df_madre_vrp.empty:
-                                df_madre_vrp['FECHA'] = pd.to_datetime(df_madre_vrp['Fecha'])
-                                df_madre_vrp['Serie_str'] = df_madre_vrp['Serie'].astype(str).str.strip()
-
-                                dias_es = {0: 'Lun', 1: 'Mar', 2: 'Mié', 3: 'Jue', 4: 'Vie', 5: 'Sáb', 6: 'Dom'}
-                                meses_es = {1: 'Ene', 2: 'Feb', 3: 'Mar', 4: 'Abr', 5: 'May', 6: 'Jun', 7: 'Jul', 8: 'Ago', 9: 'Sep', 10: 'Oct', 11: 'Nov', 12: 'Dic'}
-
-                                f_ini_dia = f_ini_h.replace(hour=0, minute=0, second=0, microsecond=0)
-                                f_fin_dia = f_fin_h.replace(hour=23, minute=59, second=59, microsecond=0)
-                                fechas_lineas_vrp = pd.date_range(start=f_ini_dia, end=f_fin_dia, freq='D')
-                                ticks_vrp = fechas_lineas_vrp[::1]
-                                etiquetas_vrp = [
-                                    f"00:00<br>{dias_es[d.dayofweek]} {d.day}-{meses_es[d.month]}-{d.year}"
-                                    for d in ticks_vrp
-                                ]
-
-                                colores_vrp = ["#00ffcc", "#28a745", "#a1ffce", "#00cc66"]
-                                idx_vrp_c = 0
-
-                                for v_key, v_info in dict_vrp_sec.items():
-                                    serie_raw = str(v_info.get('Serie', v_key)).strip()
-                                    nombre_vrp = v_info.get('nombre', f'VRP {serie_raw}')
-
-                                    df_temp = df_madre_vrp[df_madre_vrp['Serie_str'] == serie_raw]
-                                    if not df_temp.empty:
-                                        for var_name, df_v_group in df_temp.groupby('VARIABLE'):
-                                            df_v_group = df_v_group.sort_values('FECHA').dropna(subset=['VALOR'])
-                                            
-                                            if not df_v_group.empty:
-                                                color_trace_vrp = colores_vrp[idx_vrp_c % len(colores_vrp)]
-                                                idx_vrp_c += 1
-
-                                                fig_vrp.add_trace(go.Scatter(
-                                                    x=df_v_group['FECHA'], 
-                                                    y=df_v_group['VALOR'], 
-                                                    name=f"{nombre_vrp} - {var_name}", 
-                                                    mode='lines+markers',
-                                                    connectgaps=False,
-                                                    showlegend=True,
-                                                    marker=dict(size=3.5, symbol='circle'), 
-                                                    line=dict(width=2, color=color_trace_vrp),
-                                                    hovertemplate='<b>%{fullData.name}</b><br>Valor: %{y:.2f}<extra></extra>'
-                                                ))
-
-                                delta_h = pd.Timedelta(hours=1)
-                                for d in fechas_lineas_vrp:
-                                    es_lunes = (d.dayofweek == 0)
-                                    fig_vrp.add_vrect(x0=d - delta_h, x1=d + delta_h, fillcolor="gray", opacity=0.18, layer="below", line_width=0)
-                                    fig_vrp.add_vline(x=d, line_width=1.5, line_dash="dash", line_color="#fffb00" if es_lunes else "white", opacity=0.4, layer="above")
-                        except Exception:
-                            pass
-
-                    fig_vrp.update_layout(
-                        paper_bgcolor='rgba(11,26,41,1)', plot_bgcolor='rgba(11,26,41,1)', height=290, 
-                        margin=dict(l=40, r=40, t=35, b=10), hovermode="x unified",
-                        legend=dict(orientation="h", yanchor="bottom", y=1.12, x=0.5, xanchor="center", font=dict(color="white", size=9)),
-                        xaxis=dict(range=[f_ini_h, f_fin_h], color="#888888", showgrid=False, tickvals=ticks_vrp if 'ticks_vrp' in locals() else None, ticktext=etiquetas_vrp if 'etiquetas_vrp' in locals() else None, tickangle=0),
-                        yaxis=dict(tickformat=".2f", color="#00ffcc", showgrid=True, gridcolor="#16304a", title="Valor")
-                    )
-                    st.plotly_chart(fig_vrp, use_container_width=True)
-
-            st.write("")
-            st.markdown(f"""
-                <div style="background: #0b1a29; border: 1px solid #1f4068; padding: 10px 15px; border-radius: 8px 8px 0 0; margin-bottom: 0px;">
-                    <p style="color: #ffffff; font-size: 1.05rem; font-weight: bold; margin: 0;">Datos operativos</p>
-                    <p style="color: #888888; font-size: 0.78rem; margin: 2px 0 0 0;">Ficha técnica del sector y métricas operativas del catálogo</p>
-                </div>
-                <div class="st-key-dma_operational" style="background: #0b1a29; border: 1px solid #1f4068; border-top: none; border-radius: 0 0 8px 8px; padding: 15px;">
-                    <table style="width: 100%;">
-                        <tr>
-                            <td>🏢 <b>Distrito:</b> Distrito {datos_s.get('Distrito', 'Oriente')}</td>
-                            <td>🚰 <b>Cantidad de pozos:</b> {datos_s.get('Cantidad_Pozos', len(ids_p)):,.0f}</td>
-                            <td>📐 <b>Superficie:</b> {datos_s.get('Superficie', 0.0):,.2f} ha</td>
-                        </tr>
-                        <tr>
-                            <td>📏 <b>Longitud de red:</b> {datos_s.get('Long_Red', 42.6):,.1f} km</td>
-                            <td>🏠 <b>Tomas domésticas:</b> {datos_s.get('U_Domesticos', 0):,.0f}</td>
-                            <td>🏢 <b>Tomas no domésticas:</b> {datos_s.get('U_NoDom', 0):,.0f}</td>
-                        </tr>
-                        <tr>
-                            <td>📦 <b>Volumen producido:</b> {datos_s.get('Vol_Prod', 0):,.0f} m³</td>
-                            <td>📋 <b>Volumen facturado:</b> {datos_s.get('Vol_Fact', 0):,.0f} m³</td>
-                            <td>⚖️ <b>Balance estimado:</b> {datos_s.get('Balance_Estimado', 0):,.1f}%</td>
-                        </tr>
-                        <tr>
-                            <td colspan="3">🔵 <b>Nivel TQ asociado:</b> {texto_nivel_tq}</td>
-                        </tr>
-                    </table>
-                </div>
-            """, unsafe_allow_html=True)
         else:
-            st.info("👆 Seleccione un sector en el menú desplegable superior para cargar el análisis integral.")
+            v_prom, max_desv_v, dv_actual = 0, 0, 0.0
+            estado_volt_txt = "Sin lectura"
+            fase_critica_v = "Sin voltaje"
+
+        diagnostico_corto, diagnostico_detalle, color_diag = _diagnosticar_voltaje_vs_corriente(
+            dv_actual if tiene_voltaje else 0.0,
+            di_actual,
+        )
+
+        fecha_lectura = next((f for f in (f1, f2, f3, fv1, fv2, fv3) if f and f != "N/A"), "N/A")
+        fase_critica_i = _fase_mayor_desviacion(i1, i2, i3, i_prom, etiquetas=("L1", "L2", "L3"), sin_decimales=False)
+
+        def _val_30d(tag_str):
+            if not tag_str:
+                return None
+            if tag_str in mapa_30d:
+                return mapa_30d[tag_str]
+            return mapa_30d.get(tag_str.upper())
+
+        r30_i1, r30_i2, r30_i3 = _val_30d(t1), _val_30d(t2), _val_30d(t3)
+        di_30d = None
+        if r30_i1 is not None and r30_i2 is not None and r30_i3 is not None:
+            _, _, di_30d = _calcular_desbalance_3fases(float(r30_i1), float(r30_i2), float(r30_i3), decimales=2)
+
+        r30_v1, r30_v2, r30_v3 = _val_30d(tv1), _val_30d(tv2), _val_30d(tv3)
+        dv_30d = None
+        if r30_v1 is not None and r30_v2 is not None and r30_v3 is not None:
+            _, _, dv_30d = _calcular_desbalance_3fases(float(r30_v1), float(r30_v2), float(r30_v3), decimales=0)
+
+        tendencia_txt, _ = _clasificar_tendencia_30d(di_actual, di_30d)
+
+        meta_pozos[nombre_pozo] = {
+            "t1": t1,
+            "t2": t2,
+            "t3": t3,
+            "tv1": tv1,
+            "tv2": tv2,
+            "tv3": tv3,
+            "tiene_voltaje": tiene_voltaje,
+            "actual": {
+                "I1 (A)": round(float(i1), 2),
+                "I2 (A)": round(float(i2), 2),
+                "I3 (A)": round(float(i3), 2),
+                "I_prom (A)": round(float(i_prom), 2),
+                "Desv. Máx I (A)": round(float(max_desv_i), 2),
+                "D_I (%)": round(float(di_actual), 2),
+                "D_I 30d (%)": round(float(di_30d), 2) if di_30d is not None else None,
+                "V_L1 (V)": int(v1),
+                "V_L2 (V)": int(v2),
+                "V_L3 (V)": int(v3),
+                "V_prom (V)": int(v_prom),
+                "Desv. Máx V (V)": int(max_desv_v),
+                "D_V (%)": round(float(dv_actual), 2) if tiene_voltaje else None,
+                "D_V 30d (%)": round(float(dv_30d), 2) if dv_30d is not None else None,
+                "Estado Voltaje": estado_volt_txt,
+                "Diagnóstico": diagnostico_corto,
+                "Detalle Diagnóstico": diagnostico_detalle,
+                "Interpretación": interpretacion,
+                "Rango": rango_txt,
+                "Tendencia": tendencia_txt,
+                "Fase Mayor Desv. I": fase_critica_i,
+                "Fase Mayor Desv. V": fase_critica_v,
+                "Última Lectura": fecha_lectura,
+                "Tags I": f"{t1 or '-'} | {t2 or '-'} | {t3 or '-'}",
+                "Tags V": f"{tv1 or '-'} | {tv2 or '-'} | {tv3 or '-'}",
+            },
+        }
+
+        registros.append({
+            "Pozo": nombre_pozo,
+            "Tendencia": tendencia_txt,
+            "Diagnóstico": diagnostico_corto,
+            "D_I (%)": round(float(di_actual), 2),
+            "D_V (%)": round(float(dv_actual), 2) if tiene_voltaje else float("nan"),
+            "Hace 30 días D_I (%)": round(float(di_30d), 2) if di_30d is not None else float("nan"),
+            "Hace 30 días D_V (%)": round(float(dv_30d), 2) if dv_30d is not None else float("nan"),
+            "I1 (A)": round(float(i1), 2),
+            "I2 (A)": round(float(i2), 2),
+            "I3 (A)": round(float(i3), 2),
+            "I_prom (A)": round(float(i_prom), 2),
+            "Desv. Máx I (A)": round(float(max_desv_i), 2),
+            "Rango": rango_txt,
+            "Última Lectura": fecha_lectura,
+            "_color": color_hex,
+            "_color_diag": color_diag,
+        })
+
+    df_out = pd.DataFrame(registros)
+    if not df_out.empty:
+        cols_num_2d = [
+            "D_I (%)",
+            "D_V (%)",
+            "Hace 30 días D_I (%)",
+            "Hace 30 días D_V (%)",
+            "I1 (A)",
+            "I2 (A)",
+            "I3 (A)",
+            "I_prom (A)",
+            "Desv. Máx I (A)",
+        ]
+        for c_num in cols_num_2d:
+            if c_num in df_out.columns:
+                df_out[c_num] = pd.to_numeric(df_out[c_num], errors="coerce").round(2)
+        df_out = df_out.sort_values(by=["D_I (%)", "D_V (%)"], ascending=[False, False]).reset_index(drop=True)
+
+    diag_info = {
+        "pozos_con_tag_volt": pozos_con_tag_volt,
+        "pozos_con_lectura_volt": pozos_con_lectura_volt,
+    }
+    return df_out, meta_pozos, diag_info, ""
+
+
+def _render_tarjeta_hud(
+    titulo: str,
+    valor: str,
+    subtitulo: str,
+    accent_hex: str,
+    icono_svg: str,
+    valor_size_px: int = 26,
+):
+    html_card = (
+        f'<div style="background:linear-gradient(145deg,#071322 0%,#040b14 100%);'
+        f'border:1px solid {accent_hex}55;border-top:2px solid {accent_hex};'
+        f'border-radius:10px;padding:12px 14px;min-height:106px;'
+        f'box-shadow:0 4px 16px rgba(0,0,0,0.45);margin-bottom:8px;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">'
+        f'<span style="font-size:10px;font-weight:700;letter-spacing:0.9px;text-transform:uppercase;color:#94a3b8;">{titulo}</span>'
+        f'<span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;'
+        f'border-radius:6px;background:{accent_hex}18;border:1px solid {accent_hex}44;color:{accent_hex};">{icono_svg}</span>'
+        f'</div>'
+        f'<div style="font-size:{valor_size_px}px;font-weight:800;line-height:1.15;color:{accent_hex};margin-bottom:4px;">{valor}</div>'
+        f'<div style="font-size:11px;color:#64748b;line-height:1.25;">{subtitulo}</div>'
+        f'</div>'
+    )
+    st.markdown(html_card, unsafe_allow_html=True)
+
+
+def _render_barra_fase(etiqueta: str, valor_a: float, max_a: float, es_critica: bool):
+    pct = max(0.0, min(100.0, (float(valor_a) / max(float(max_a), 1.0)) * 100.0))
+    color_barra = "#EF4444" if es_critica else "#22C55E"
+    html_barra = (
+        f'<div style="display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:4px;">'
+        f'<span>{etiqueta}</span><span>{valor_a:.2f} A</span></div>'
+        f'<div style="width:100%;height:8px;background:#1E293B;border-radius:999px;overflow:hidden;margin-bottom:10px;">'
+        f'<div style="width:{pct:.1f}%;height:100%;background:{color_barra};border-radius:999px;"></div></div>'
+    )
+    st.markdown(html_barra, unsafe_allow_html=True)
+
+
+def _aplicar_estilo_hud_grafico(fig_obj, height: int = None, hovermode: str = "closest"):
+    grid_color = "rgba(148, 163, 184, 0.12)"
+    layout_kwargs = dict(
+        template="plotly_dark",
+        paper_bgcolor="#050a10",
+        plot_bgcolor="#050a10",
+        font=dict(color="#cbd5e1", size=11),
+        hovermode=hovermode,
+        dragmode="zoom",
+        hoverlabel=dict(
+            bgcolor="#071322",
+            bordercolor="#00E5FF",
+            font=dict(color="#f8fafc", size=12),
+        ),
+    )
+    if height is not None:
+        layout_kwargs["height"] = height
+    fig_obj.update_layout(**layout_kwargs)
+    fig_obj.update_xaxes(
+        showgrid=True,
+        gridcolor=grid_color,
+        zeroline=False,
+        linecolor="rgba(148, 163, 184, 0.22)",
+        tickfont=dict(color="#94a3b8", size=11),
+    )
+    fig_obj.update_yaxes(
+        showgrid=True,
+        gridcolor=grid_color,
+        zeroline=False,
+        linecolor="rgba(148, 163, 184, 0.22)",
+        tickfont=dict(color="#94a3b8", size=11),
+    )
+
+
+def render_pestana_energetico():
+    st.markdown("### ⚡ Análisis Energético: Corrientes (L1 / L2 / L3) y Voltajes (voltaje_L1 / L2 / L3)")
+
+    df_energ, meta_pozos, diag_info, motivo_vacio = construir_analisis_corrientes_pozos(
+        incluir_ref_30d=True
+    )
+
+    if df_energ.empty or not meta_pozos:
+        st.warning(motivo_vacio or "No hay pozos encendidos con lecturas activas de corriente y voltaje en este momento.")
+        return
+
+    if diag_info.get("pozos_con_lectura_volt", 0) == 0:
+        st.warning(
+            f"Pozos con tags de voltaje detectados en `mapa_pozos`: **{diag_info.get('pozos_con_tag_volt', 0)}** | "
+            f"Pozos con lectura activa devuelta por SCADA: **0**."
+        )
+
+    n_encendidos = len(df_energ)
+    n_rojo = int((df_energ["Rango"] == "> 10 % (Crítico)").sum())
+    n_naranja = int((df_energ["Rango"] == "5–10 % (Anomalía)").sum())
+    n_amarillo = int((df_energ["Rango"] == "3–5 % (Atención)").sum())
+    n_verde = int((df_energ["Rango"] == "0–3 % (Normal)").sum())
+
+    ico_bolt = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>'
+    ico_rojo = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><circle cx="12" cy="16" r="1"/></svg>'
+    ico_naranja = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><circle cx="12" cy="17" r="1"/></svg>'
+    ico_amarillo = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12h4l3-7 6 14 3-7h4"/></svg>'
+    ico_ok = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20 6L9 17l-5-5"/></svg>'
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    with k1:
+        _render_tarjeta_hud("POZOS ENCENDIDOS", str(n_encendidos), "Con telemetría activa", "#00E5FF", ico_bolt)
+    with k2:
+        _render_tarjeta_hud("CRÍTICOS > 10%", str(n_rojo), "Barras rojas (> 10%)", "#FF4C4C", ico_rojo)
+    with k3:
+        _render_tarjeta_hud("ANOMALÍA 5–10%", str(n_naranja), "Barras naranjas (5–10%)", "#FF8C00", ico_naranja)
+    with k4:
+        _render_tarjeta_hud("ATENCIÓN 3–5%", str(n_amarillo), "Barras amarillas (3–5%)", "#FFD700", ico_amarillo)
+    with k5:
+        _render_tarjeta_hud("NORMAL 0–3%", str(n_verde), "Barras verdes (0–3%)", "#22C55E", ico_ok)
+
+    df_vista = df_energ.copy()
+    df_vista["Hace 30d I Texto"] = df_vista["Hace 30 días D_I (%)"].apply(
+        lambda x: f"{float(x):.2f}%" if pd.notna(x) else "N/A"
+    )
+    df_vista["D_V Texto"] = df_vista["D_V (%)"].apply(
+        lambda x: f"{float(x):.2f}%" if pd.notna(x) else "N/A"
+    )
+
+    mapa_colores_grafica = {
+        "0–3 % (Normal)": "#00FF00",
+        "3–5 % (Atención)": "#FFD700",
+        "5–10 % (Anomalía)": "#FF8C00",
+        "> 10 % (Crítico)": "#FF0000",
+    }
+
+    fig_di = px.bar(
+        df_vista,
+        x="Pozo",
+        y="D_I (%)",
+        color="Rango",
+        color_discrete_map=mapa_colores_grafica,
+        custom_data=[
+            "D_V Texto",
+            "Diagnóstico",
+            "I1 (A)",
+            "I2 (A)",
+            "I3 (A)",
+            "I_prom (A)",
+            "Hace 30d I Texto",
+            "Tendencia",
+            "Última Lectura",
+        ],
+        title="Desbalance de Corriente D_I (%) por Pozo Encendido",
+    )
+    fig_di.add_hline(
+        y=3.0,
+        line_dash="dot",
+        line_color="#22C55E",
+        annotation_text="3% D_I",
+        annotation_font=dict(color="#22C55E", size=11),
+    )
+    fig_di.add_hline(
+        y=5.0,
+        line_dash="dash",
+        line_color="#FFD700",
+        annotation_text="5% D_I",
+        annotation_font=dict(color="#FFD700", size=11),
+    )
+    fig_di.add_hline(
+        y=10.0,
+        line_dash="dash",
+        line_color="#FF4C4C",
+        annotation_text="10% D_I",
+        annotation_font=dict(color="#FF4C4C", size=11),
+    )
+
+    fig_di.update_traces(
+        marker=dict(line=dict(width=0)),
+        hovertemplate=(
+            "<b>Pozo: %{x}</b><br>"
+            "<b>D_I Actual: %{y:.2f}%</b> | <b>D_V Actual: %{customdata[0]}</b><br>"
+            "<b>Diagnóstico: %{customdata[1]}</b><br>"
+            "<b>Hace 30 días D_I: %{customdata[6]}</b> | Tendencia: <b>%{customdata[7]}</b><br>"
+            "────────────────────────────────────────<br>"
+            "Corriente: L1=<b>%{customdata[2]:.2f} A</b> | L2=<b>%{customdata[3]:.2f} A</b> | L3=<b>%{customdata[4]:.2f} A</b> (Prom: <b>%{customdata[5]:.2f} A</b>)<br>"
+            "Última lectura: %{customdata[8]}"
+            "<extra></extra>"
+        )
+    )
+    _aplicar_estilo_hud_grafico(fig_di, height=390, hovermode="closest")
+    fig_di.update_layout(
+        xaxis_title="Pozo",
+        yaxis_title="Desbalance D_I (%)",
+        xaxis=dict(tickangle=-45),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, bgcolor="rgba(0,0,0,0)"),
+    )
+    st.plotly_chart(fig_di, use_container_width=True)
+
+    def _pintar_filas(row):
+        bg_i = row["_color"]
+        estilos = []
+        for col in row.index:
+            if col in ("Rango", "Interpretación", "Tendencia"):
+                estilos.append(f"background-color: {bg_i}; color: #000000; font-weight: bold;")
+            else:
+                estilos.append(f"color: {bg_i};")
+        return estilos
+
+    cols_tabla = [
+        "Pozo",
+        "Tendencia",
+        "D_I (%)",
+        "Hace 30 días D_I (%)",
+        "I1 (A)",
+        "I2 (A)",
+        "I3 (A)",
+        "I_prom (A)",
+        "Desv. Máx I (A)",
+        "Rango",
+        "Última Lectura",
+    ]
+
+    df_tabla_mostrar = df_vista[cols_tabla].copy()
+    for col_pct in ("D_I (%)", "Hace 30 días D_I (%)"):
+        df_tabla_mostrar[col_pct] = df_tabla_mostrar[col_pct].apply(
+            lambda x: f"{float(x):.2f}" if pd.notna(x) else "N/A"
+        )
+    for col_amp in ("I1 (A)", "I2 (A)", "I3 (A)", "I_prom (A)", "Desv. Máx I (A)"):
+        df_tabla_mostrar[col_amp] = df_tabla_mostrar[col_amp].apply(
+            lambda x: f"{float(x):.2f}" if pd.notna(x) else "N/A"
+        )
+
+    df_tabla_mostrar["_color"] = df_vista["_color"].values
+    df_tabla_mostrar["_color_diag"] = df_vista["_color_diag"].values
+
+    st.dataframe(
+        df_tabla_mostrar
+        .style
+        .apply(_pintar_filas, axis=1)
+        .set_properties(**{"text-align": "center"}),
+        column_config={"_color": None, "_color_diag": None},
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.divider()
+    st.markdown("#### 🔍 Análisis en Particular del Pozo Seleccionado (Corrientes y Voltajes)")
+
+    lista_pozos_sel = df_energ["Pozo"].tolist()
+    pozo_elegido = st.selectbox(
+        "Selecciona un pozo para ver su análisis en particular",
+        options=lista_pozos_sel,
+        key="pozo_analisis_energetico_30d",
+    )
+
+    umbral_bajon_pct = 15.0
+
+    if pozo_elegido and pozo_elegido in meta_pozos:
+        datos_p = meta_pozos[pozo_elegido]
+        info_p = datos_p["actual"]
+
+        df_hist_p = _cargar_serie_pozo_30d(
+            datos_p["t1"],
+            datos_p["t2"],
+            datos_p["t3"],
+            datos_p["tv1"],
+            datos_p["tv2"],
+            datos_p["tv3"],
+            freq_agrupacion="1h",
+        )
+        bajones_info = _detectar_bajones_cfe(df_hist_p, caida_min_pct=float(umbral_bajon_pct))
+
+        di_p = float(info_p["D_I (%)"])
+        dv_p = float(info_p["D_V (%)"]) if info_p["D_V (%)"] is not None else 0.0
+        n_baj_p = int(bajones_info["total_bajones"])
+
+        d1, d2, d3, d4, d5, d6 = st.columns(6)
+        with d1:
+            _render_tarjeta_hud(
+                "DESBALANCE D_I",
+                f"{di_p:.2f}%",
+                info_p["Rango"],
+                "#FF4C4C" if di_p > 10.0 else ("#FF8C00" if di_p > 5.0 else ("#FFD700" if di_p > 3.0 else "#22C55E")),
+                ico_bolt,
+                valor_size_px=22,
+            )
+        with d2:
+            _render_tarjeta_hud(
+                "DESBALANCE D_V",
+                f"{dv_p:.2f}%" if info_p["D_V (%)"] is not None else "N/A",
+                info_p["Estado Voltaje"],
+                "#FF4C4C" if dv_p > 5.0 else ("#FFD700" if dv_p > 1.0 else "#22C55E"),
+                ico_amarillo,
+                valor_size_px=22,
+            )
+        with d3:
+            _render_tarjeta_hud(
+                "DIAGNÓSTICO",
+                info_p["Diagnóstico"],
+                info_p["Tendencia"],
+                "#FF4C4C" if "desbalanceados" in info_p["Diagnóstico"].lower() else ("#FF8C00" if "corriente" in info_p["Diagnóstico"].lower() else "#22C55E"),
+                ico_rojo,
+                valor_size_px=15,
+            )
+        with d4:
+            _render_tarjeta_hud(
+                "CORRIENTE PROM.",
+                f"{info_p['I_prom (A)']:.2f} A",
+                info_p["Fase Mayor Desv. I"],
+                "#00E5FF",
+                ico_bolt,
+                valor_size_px=22,
+            )
+        with d5:
+            _render_tarjeta_hud(
+                "VOLTAJE PROM.",
+                f"{int(round(info_p['V_prom (V)']))} V" if datos_p["tiene_voltaje"] else "N/A",
+                info_p["Fase Mayor Desv. V"],
+                "#38BDF8",
+                ico_amarillo,
+                valor_size_px=22,
+            )
+        with d6:
+            _render_tarjeta_hud(
+                "PERDIDA DE ENERGIA DE CFE",
+                str(n_baj_p),
+                f"Mín. {int(bajones_info['min_voltaje_v'])} V" if n_baj_p > 0 else "Sin pérdida",
+                "#FF4C4C" if n_baj_p > 0 else "#22C55E",
+                ico_naranja,
+                valor_size_px=22,
+            )
+
+        fig_det = None
+        if not df_hist_p.empty:
+            fig_det = make_subplots(
+                rows=3,
+                cols=1,
+                shared_xaxes=True,
+                vertical_spacing=0.085,
+                subplot_titles=(
+                    f"Corrientes por Fase (L1, L2, L3) — {pozo_elegido}",
+                    f"Voltajes por Fase (voltaje_L1, voltaje_L2, voltaje_L3) — {pozo_elegido}",
+                    "Evolución del Desbalance de Corriente D_I (%) — Últimos 30 Días",
+                ),
+                row_heights=[0.34, 0.34, 0.32],
+            )
+
+            fig_det.add_trace(
+                go.Scatter(
+                    x=df_hist_p["fecha"],
+                    y=df_hist_p["L1 (A)"],
+                    mode="lines+markers",
+                    name="L1 (A)",
+                    line=dict(color="#00E5FF", width=2),
+                    marker=dict(size=4, color="#00E5FF"),
+                    fill="tozeroy",
+                    fillcolor="rgba(0, 229, 255, 0.12)",
+                    hovertemplate="%{x|%d/%m/%Y %H:%M}<br>L1: <b>%{y:.2f} A</b><extra></extra>",
+                ),
+                row=1,
+                col=1,
+            )
+            fig_det.add_trace(
+                go.Scatter(
+                    x=df_hist_p["fecha"],
+                    y=df_hist_p["L2 (A)"],
+                    mode="lines+markers",
+                    name="L2 (A)",
+                    line=dict(color="#FFD700", width=1.8),
+                    marker=dict(size=3.5, color="#FFD700"),
+                    hovertemplate="%{x|%d/%m/%Y %H:%M}<br>L2: <b>%{y:.2f} A</b><extra></extra>",
+                ),
+                row=1,
+                col=1,
+            )
+            fig_det.add_trace(
+                go.Scatter(
+                    x=df_hist_p["fecha"],
+                    y=df_hist_p["L3 (A)"],
+                    mode="lines+markers",
+                    name="L3 (A)",
+                    line=dict(color="#FF8C00", width=1.8),
+                    marker=dict(size=3.5, color="#FF8C00"),
+                    hovertemplate="%{x|%d/%m/%Y %H:%M}<br>L3: <b>%{y:.2f} A</b><extra></extra>",
+                ),
+                row=1,
+                col=1,
+            )
+
+            fig_det.add_trace(
+                go.Scatter(
+                    x=df_hist_p["fecha"],
+                    y=df_hist_p["V_L1 (V)"],
+                    mode="lines+markers",
+                    name="V_L1 (V)",
+                    line=dict(color="#00E5FF", width=2),
+                    marker=dict(size=4, color="#00E5FF"),
+                    fill="tozeroy",
+                    fillcolor="rgba(0, 229, 255, 0.12)",
+                    hovertemplate="%{x|%d/%m/%Y %H:%M}<br>V_L1: <b>%{y:.0f} V</b><extra></extra>",
+                ),
+                row=2,
+                col=1,
+            )
+            fig_det.add_trace(
+                go.Scatter(
+                    x=df_hist_p["fecha"],
+                    y=df_hist_p["V_L2 (V)"],
+                    mode="lines+markers",
+                    name="V_L2 (V)",
+                    line=dict(color="#22C55E", width=1.8),
+                    marker=dict(size=3.5, color="#22C55E"),
+                    hovertemplate="%{x|%d/%m/%Y %H:%M}<br>V_L2: <b>%{y:.0f} V</b><extra></extra>",
+                ),
+                row=2,
+                col=1,
+            )
+            fig_det.add_trace(
+                go.Scatter(
+                    x=df_hist_p["fecha"],
+                    y=df_hist_p["V_L3 (V)"],
+                    mode="lines+markers",
+                    name="V_L3 (V)",
+                    line=dict(color="#FACC15", width=1.8),
+                    marker=dict(size=3.5, color="#FACC15"),
+                    hovertemplate="%{x|%d/%m/%Y %H:%M}<br>V_L3: <b>%{y:.0f} V</b><extra></extra>",
+                ),
+                row=2,
+                col=1,
+            )
+
+            fig_det.add_trace(
+                go.Scatter(
+                    x=df_hist_p["fecha"],
+                    y=df_hist_p["D_I (%)"],
+                    mode="lines+markers",
+                    name="D_I (%)",
+                    line=dict(color="#00E5FF", width=2.1),
+                    marker=dict(size=4, color="#00E5FF"),
+                    fill="tozeroy",
+                    fillcolor="rgba(0, 229, 255, 0.16)",
+                    hovertemplate="%{x|%d/%m/%Y %H:%M}<br>D_I: <b>%{y:.2f}%</b><extra></extra>",
+                ),
+                row=3,
+                col=1,
+            )
+            fig_det.add_hline(y=3.0, line_dash="dash", line_color="#22C55E", row=3, col=1)
+            fig_det.add_hline(y=5.0, line_dash="dash", line_color="#FFD700", row=3, col=1)
+            fig_det.add_hline(y=10.0, line_dash="dash", line_color="#FF4C4C", row=3, col=1)
+
+            _aplicar_estilo_hud_grafico(fig_det, height=690, hovermode="x unified")
+            fig_det.update_layout(
+                legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, bgcolor="rgba(0,0,0,0)"),
+            )
+            fig_det.update_yaxes(title_text="Corriente (A)", row=1, col=1)
+            fig_det.update_yaxes(title_text="Voltaje (V)", row=2, col=1)
+            fig_det.update_yaxes(title_text="D_I (%)", row=3, col=1)
+            fig_det.update_xaxes(title_text="Fecha / Hora", row=3, col=1)
+
+            st.plotly_chart(fig_det, use_container_width=True)
+
+        # --- INFORME EJECUTIVO EN PANTALLA ---
+        sec = _construir_secciones_informe(pozo_elegido, info_p, bajones_info, float(umbral_bajon_pct))
+
+        st.markdown(
+            f'<div style="font-size:11px;letter-spacing:1.2px;color:#38bdf8;font-weight:700;">MONITOREO ELECTROMECÁNICO</div>'
+            f'<div style="font-size:12px;letter-spacing:0.8px;color:{sec["condicion_color"]};font-weight:700;margin-top:2px;">{sec["condicion_badge"]}</div>'
+            f'<div style="font-size:26px;font-weight:800;color:#ffffff;margin-top:2px;">POZO {pozo_elegido}</div>'
+            f'<div style="font-size:12px;color:#94a3b8;margin-bottom:14px;">{sec["periodo_txt"]}</div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown("##### 1. RESUMEN DEL ESTADO OPERATIVO")
+        r1c1, r1c2 = st.columns(2)
+        with r1c1:
+            st.markdown(
+                f'<div style="font-size:24px;font-weight:800;color:#FF4C4C;">{sec["di_str"]}</div>'
+                f'<div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">Desbalance de corriente</div>',
+                unsafe_allow_html=True,
+            )
+        with r1c2:
+            st.markdown(
+                f'<div style="font-size:24px;font-weight:800;color:#22C55E;">{sec["dv_str"]}</div>'
+                f'<div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">Desbalance de voltaje</div>',
+                unsafe_allow_html=True,
+            )
+
+        r2c1, r2c2 = st.columns(2)
+        with r2c1:
+            st.markdown(
+                f'<div style="font-size:24px;font-weight:800;color:#ffffff;">{sec["iprom_str"]}</div>'
+                f'<div style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">Corriente promedio</div>',
+                unsafe_allow_html=True,
+            )
+        with r2c2:
+            st.markdown(
+                f'<div style="font-size:24px;font-weight:800;color:#ffffff;">{sec["vprom_str"]}</div>'
+                f'<div style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">Voltaje promedio</div>',
+                unsafe_allow_html=True,
+            )
+
+        st.markdown("##### 2. PRINCIPAL HALLAZGO")
+        st.markdown(
+            '<div style="display:flex;justify-content:space-between;font-size:13px;color:#cbd5e1;margin-bottom:8px;">'
+            '<b>Distribución de corriente</b><span>Amperes</span></div>',
+            unsafe_allow_html=True,
+        )
+        max_bar_i = max(sec["l1_val"], sec["l2_val"], sec["l3_val"], 1.0)
+        _render_barra_fase("L1", sec["l1_val"], max_bar_i, sec["fase_max_i"] == "L1")
+        _render_barra_fase("L2", sec["l2_val"], max_bar_i, sec["fase_max_i"] == "L2")
+        _render_barra_fase("L3", sec["l3_val"], max_bar_i, sec["fase_max_i"] == "L3")
+
+        st.markdown(
+            f'<div style="font-size:13px;color:#e2e8f0;margin-top:6px;margin-bottom:14px;">'
+            f'<b>Diagnóstico:</b> {sec["hallazgo_diag"]}</div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown("##### 3. CALIDAD DEL SUMINISTRO ELÉCTRICO")
+        st.markdown(
+            f'<div style="font-size:13px;font-weight:700;color:#ffffff;">Eventos de caída de tensión</div>'
+            f'<div style="font-size:24px;font-weight:800;color:#38bdf8;margin:2px 0 6px 0;">{sec["n_baj"]}</div>'
+            f'<div style="font-size:13px;color:#cbd5e1;margin-bottom:14px;">{sec["calidad_txt"]}</div>',
+            unsafe_allow_html=True,
+        )
+
+        st.markdown("##### 4. DICTAMEN Y ACCIONES RECOMENDADAS")
+        st.markdown(
+            '<div style="font-size:11px;font-weight:700;letter-spacing:0.6px;color:#FF4C4C;margin-bottom:6px;">PRIORIDAD ALTA DE INSPECCIÓN</div>',
+            unsafe_allow_html=True,
+        )
+        for idx_acc, acc_txt in enumerate(sec["acciones"], start=1):
+            st.markdown(f"{idx_acc}. {acc_txt}")
+
+        st.markdown("##### 5. CONCLUSIÓN EJECUTIVA")
+        st.markdown(sec["conclusion_txt"])
+        st.caption(sec["fuente_txt"])
+
+        grafico_png_bytes = _exportar_grafico_png_bytes(fig_det)
+        pdf_bytes = _generar_pdf_informe_ejecutivo(
+            pozo_elegido,
+            info_p,
+            sec,
+            bajones_info,
+            grafico_png_bytes=grafico_png_bytes,
+        )
+        st.download_button(
+            label="📥 Descargar Informe Ejecutivo en PDF",
+            data=pdf_bytes,
+            file_name=f"informe_ejecutivo_{str(pozo_elegido).replace(' ', '_')}.pdf",
+            mime="application/pdf",
+            key=f"btn_pdf_{pozo_elegido}",
+        )
+
+
+if tab_activa == "energetico":
+    render_pestana_energetico()
